@@ -13,6 +13,8 @@ type Lanc = {
   colaborador_id: string; competencia: string; diarista: boolean | null;
   he_util_horas: number | null; he_domingo_horas: number | null; horas_extras: number | null;
   faltas: number | null; dias_trabalhados: number | null; adicionais_dia_total: number | null; custo_total: number | null;
+  bonificacao: number | null; adicional: number | null; adicional_dia15: number | null; abono_familia: number | null;
+  adicionais_dia: Record<string, Record<string, number>> | null;
 };
 type HE = { colaborador_id: string; data: string; horas: number; tipo: "util" | "domingo"; status: string; motivo: string | null };
 
@@ -35,6 +37,7 @@ export default function PainelHoras() {
   const [colabs, setColabs] = useState<Colab[]>([]);
   const [lancs, setLancs] = useState<Lanc[]>([]);
   const [hes, setHes] = useState<HE[]>([]);
+  const [nomesAdic, setNomesAdic] = useState<Record<string, string>>({});
   const [carregando, setCarregando] = useState(true);
   const [erro, setErro] = useState<string | null>(null);
 
@@ -43,6 +46,8 @@ export default function PainelHoras() {
   useEffect(() => {
     supabase.from("colaboradores").select("id, nome, tipo_contrato").order("nome").range(0, 4999)
       .then(({ data }) => setColabs((data ?? []) as Colab[]));
+    supabase.from("folha_adicionais_fixos").select("id, nome").range(0, 999)
+      .then(({ data }) => setNomesAdic(Object.fromEntries((data ?? []).map((a: any) => [a.id, a.nome]))));
   }, [supabase]);
 
   const carregar = useCallback(async () => {
@@ -50,13 +55,14 @@ export default function PainelHoras() {
     const ini = `${ano}-01-01`, fim = `${+ano + 1}-01-01`;
     const [l, e] = await Promise.all([
       buscarTodos<Lanc>(supabase.from("vw_folha_lancamento")
-        .select("colaborador_id, competencia, diarista, he_util_horas, he_domingo_horas, horas_extras, faltas, dias_trabalhados, adicionais_dia_total, custo_total")
+        .select("colaborador_id, competencia, diarista, he_util_horas, he_domingo_horas, horas_extras, faltas, dias_trabalhados, adicionais_dia_total, custo_total, bonificacao, adicional, adicional_dia15, abono_familia, adicionais_dia")
         .gte("competencia", ini).lt("competencia", fim), "id"),
       buscarTodos<HE>(supabase.from("horas_extras").select("colaborador_id, data, horas, tipo, status, motivo")
         .gte("data", ini).lt("data", fim)),
     ]);
     if (l.error || e.error) setErro((l.error ?? e.error).message);
-    setLancs(l.data); setHes(e.data);
+    // o "adicional dia 15" é pago junto do adiantamento e fica fora do custo_total da view: soma aqui
+    setLancs(l.data.map((x) => ({ ...x, custo_total: n(x.custo_total) + n(x.adicional_dia15) }))); setHes(e.data);
     setCarregando(false);
   }, [supabase, ano]);
 
@@ -72,10 +78,11 @@ export default function PainelHoras() {
   const hesF = hesC.filter((x) => !mes || mesDe(x.data) === +mes - 1);
 
   const kpi = useMemo(() => {
-    const k = { heUtil: 0, heDom: 0, heCusto: 0, custo: 0, faltas: 0, diarias: 0, adic: 0, pend: 0, pendQtd: 0, reprov: 0 };
+    const k = { heUtil: 0, heDom: 0, heCusto: 0, custo: 0, faltas: 0, diarias: 0, adic: 0, pend: 0, pendQtd: 0, reprov: 0, bonif: 0, adicional: 0, abono: 0 };
     for (const l of lancsF) {
       k.heUtil += n(l.he_util_horas); k.heDom += n(l.he_domingo_horas); k.heCusto += n(l.horas_extras);
       k.custo += n(l.custo_total); k.faltas += n(l.faltas); k.adic += n(l.adicionais_dia_total);
+      k.bonif += n(l.bonificacao); k.adicional += n(l.adicional) + n(l.adicional_dia15); k.abono += n(l.abono_familia);
       if (l.diarista) k.diarias += n(l.dias_trabalhados);
     }
     for (const x of hesF) {
@@ -92,17 +99,36 @@ export default function PainelHoras() {
   }, [lancsC]);
 
   const porColab = useMemo(() => {
-    const r: Record<string, { util: number; dom: number; heCusto: number; faltas: number; diarias: number; adic: number; custo: number; pend: number; diarista: boolean }> = {};
-    const get = (id: string) => (r[id] ??= { util: 0, dom: 0, heCusto: 0, faltas: 0, diarias: 0, adic: 0, custo: 0, pend: 0, diarista: false });
+    const r: Record<string, { util: number; dom: number; heCusto: number; faltas: number; diarias: number; adic: number; custo: number; pend: number; diarista: boolean; bonif: number; adicional: number; abono: number }> = {};
+    const get = (id: string) => (r[id] ??= { util: 0, dom: 0, heCusto: 0, faltas: 0, diarias: 0, adic: 0, custo: 0, pend: 0, diarista: false, bonif: 0, adicional: 0, abono: 0 });
     for (const l of lancsF) {
       const x = get(l.colaborador_id);
       x.util += n(l.he_util_horas); x.dom += n(l.he_domingo_horas); x.heCusto += n(l.horas_extras);
       x.faltas += n(l.faltas); x.adic += n(l.adicionais_dia_total); x.custo += n(l.custo_total);
+      x.bonif += n(l.bonificacao); x.adicional += n(l.adicional) + n(l.adicional_dia15); x.abono += n(l.abono_familia);
       if (l.diarista) { x.diarista = true; x.diarias += n(l.dias_trabalhados); }
     }
     for (const e of hesF) if (e.status === "pendente") get(e.colaborador_id).pend += n(e.horas);
     return Object.entries(r).sort((a, b) => (b[1].util + b[1].dom) - (a[1].util + a[1].dom) || b[1].custo - a[1].custo);
   }, [lancsF, hesF]);
+
+  // bonificações e adicionais: por tipo (escopo) e por mês (ano)
+  const porTipoBonif = useMemo(() => {
+    const r: Record<string, number> = { "Bonificação / produção": 0, "Adicional": 0, "Adicional dia 15": 0, "Abono família": 0 };
+    for (const l of lancsF) {
+      r["Bonificação / produção"] += n(l.bonificacao); r["Adicional"] += n(l.adicional);
+      r["Adicional dia 15"] += n(l.adicional_dia15); r["Abono família"] += n(l.abono_familia);
+      for (const tipos of Object.values(l.adicionais_dia ?? {})) {
+        for (const [id, v] of Object.entries(tipos)) { const k = `🌙 ${nomesAdic[id] ?? "Adicional por dia"}`; r[k] = (r[k] ?? 0) + n(v); }
+      }
+    }
+    return Object.entries(r).filter(([, v]) => v !== 0).sort((a, b) => b[1] - a[1]);
+  }, [lancsF, nomesAdic]);
+  const bonifPorMes = useMemo(() => {
+    const b = MESES.map(() => 0);
+    for (const l of lancsC) b[mesDe(l.competencia)] += n(l.bonificacao) + n(l.adicional) + n(l.adicional_dia15) + n(l.abono_familia) + n(l.adicionais_dia_total);
+    return b;
+  }, [lancsC]);
 
   // apontadas e aprovadas no lançador
   const porDow = useMemo(() => {
@@ -120,6 +146,7 @@ export default function PainelHoras() {
   }, [hesF]);
 
   const heTotal = kpi.heUtil + kpi.heDom;
+  const bonifTotal = kpi.bonif + kpi.adicional + kpi.abono + kpi.adic;
   const pctHe = kpi.custo > 0 ? (kpi.heCusto / kpi.custo) * 100 : 0;
   const escopo = mes ? `${MESES[+mes - 1]}/${ano}` : ano;
 
@@ -147,13 +174,14 @@ export default function PainelHoras() {
 
       {carregando ? <div className="card px-4 py-16 text-center text-gray-400">Carregando…</div> : (<>
         {/* KPIs */}
-        <div className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-6">
+        <div className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-4 lg:grid-cols-7">
           <Kpi titulo="Horas extras pagas" valor={h(heTotal)} sub={`${h(kpi.heUtil)} útil · ${h(kpi.heDom)} dom/fer`} />
           <Kpi titulo="Custo de horas extras" valor={formatCurrency(kpi.heCusto)} sub={`${pctHe.toLocaleString("pt-BR", { maximumFractionDigits: 1 })}% do custo da folha`} />
           <Kpi titulo="Aguardando aprovação" valor={h(kpi.pend)} sub={kpi.pendQtd ? `${kpi.pendQtd} apontamento(s)` : "nada pendente"}
             href={kpi.pendQtd ? "/rh/horas-extras" : undefined} alerta={kpi.pendQtd > 0} />
           <Kpi titulo="Faltas" valor={`${kpi.faltas.toLocaleString("pt-BR")} dia(s)`} sub="mensalistas" />
           <Kpi titulo="Diárias" valor={`${kpi.diarias.toLocaleString("pt-BR")}`} sub="diaristas" />
+          <Kpi titulo="Bonificações e adicionais" valor={formatCurrency(bonifTotal)} sub={`bonif. ${formatCurrency(kpi.bonif)} · adic. ${formatCurrency(kpi.adicional)}`} />
           <Kpi titulo="Adicionais por dia" valor={formatCurrency(kpi.adic)} sub="ex.: noite no shopping" />
         </div>
 
@@ -186,6 +214,19 @@ export default function PainelHoras() {
           </div>
         </div>
 
+        <div className="mb-4 grid gap-4 lg:grid-cols-5">
+          <div className="card p-4 lg:col-span-3">
+            <Cabecalho titulo={`Bonificações e adicionais por mês · ${ano}`} />
+            <BarrasSimples itens={MESES.map((m, i) => [m, bonifPorMes[i]] as [string, number])} fmt={formatCurrency} />
+            <p className="mt-1 text-[11px] text-gray-400">Bonificação, adicional, adicional dia 15, abono família e adicionais por dia.</p>
+          </div>
+          <div className="card p-4 lg:col-span-2">
+            <Cabecalho titulo={`Bonificações e adicionais por tipo · ${escopo}`} />
+            {porTipoBonif.length === 0 ? <p className="py-8 text-center text-sm text-gray-400">Nada lançado no período.</p>
+              : <BarrasHorizontais itens={porTipoBonif} fmt={formatCurrency} larguraValor="6rem" />}
+          </div>
+        </div>
+
         {/* tabela (também é a visão em tabela dos gráficos) */}
         <div className="card overflow-x-auto">
           <div className="border-b border-gray-100 px-4 py-2 text-sm font-medium text-gray-700">Por colaborador · {escopo}</div>
@@ -200,8 +241,11 @@ export default function PainelHoras() {
                   <th className="px-3 py-2">Pendente</th>
                   <th className="px-3 py-2">Faltas</th>
                   <th className="px-3 py-2">Diárias</th>
-                  <th className="px-3 py-2">Adicionais</th>
-                  <th className="px-3 py-2">Custo total</th>
+                  <th className="px-3 py-2">Bonificação</th>
+                  <th className="px-3 py-2" title="Adicional + adicional dia 15">Adicional</th>
+                  <th className="px-3 py-2">Abono</th>
+                  <th className="px-3 py-2">Adic. por dia</th>
+                  <th className="px-3 py-2" title="Tudo o que o colaborador recebe no mês: adiantamento + fechamento (sem encargos)">Total pago</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-50 text-right tabular-nums">
@@ -217,6 +261,9 @@ export default function PainelHoras() {
                     <td className="px-3 py-1.5">{r.pend ? <span className="text-amber-700">{h(r.pend)}</span> : "—"}</td>
                     <td className="px-3 py-1.5">{r.faltas || "—"}</td>
                     <td className="px-3 py-1.5">{r.diarias || "—"}</td>
+                    <td className="px-3 py-1.5">{r.bonif ? formatCurrency(r.bonif) : "—"}</td>
+                    <td className="px-3 py-1.5">{r.adicional ? formatCurrency(r.adicional) : "—"}</td>
+                    <td className="px-3 py-1.5">{r.abono ? formatCurrency(r.abono) : "—"}</td>
                     <td className="px-3 py-1.5">{r.adic ? formatCurrency(r.adic) : "—"}</td>
                     <td className="px-3 py-1.5 font-medium text-gray-900">{formatCurrency(r.custo)}</td>
                   </tr>
@@ -231,6 +278,9 @@ export default function PainelHoras() {
                   <td className="px-3 py-2">{h(kpi.pend)}</td>
                   <td className="px-3 py-2">{kpi.faltas}</td>
                   <td className="px-3 py-2">{kpi.diarias}</td>
+                  <td className="px-3 py-2">{formatCurrency(kpi.bonif)}</td>
+                  <td className="px-3 py-2">{formatCurrency(kpi.adicional)}</td>
+                  <td className="px-3 py-2">{formatCurrency(kpi.abono)}</td>
                   <td className="px-3 py-2">{formatCurrency(kpi.adic)}</td>
                   <td className="px-3 py-2">{formatCurrency(kpi.custo)}</td>
                 </tr>
@@ -307,7 +357,7 @@ function BarrasMes({ dados, mesSel, onMes }: { dados: { util: number; dom: numbe
   );
 }
 
-function BarrasSimples({ itens }: { itens: [string, number][] }) {
+function BarrasSimples({ itens, fmt = h }: { itens: [string, number][]; fmt?: (v: number) => string }) {
   const [hov, setHov] = useState<number | null>(null);
   const max = Math.max(1, ...itens.map(([, v]) => v));
   const H = 160;
@@ -316,7 +366,7 @@ function BarrasSimples({ itens }: { itens: [string, number][] }) {
       <div className="flex items-end gap-2 border-b border-gray-200" style={{ height: H }}>
         {itens.map(([k, v], i) => (
           <div key={k} className="relative flex h-full flex-1 flex-col justify-end" onMouseEnter={() => setHov(i)} onMouseLeave={() => setHov(null)}>
-            {hov === i && <Tip><b>{k}</b> · {h(v)}</Tip>}
+            {hov === i && <Tip><b>{k}</b> · {fmt(v)}</Tip>}
             {v > 0 && <div className="mx-auto w-full max-w-[28px] rounded-t-[4px]" style={{ height: (v / max) * (H - 4), background: COR_UTIL }} />}
           </div>
         ))}
@@ -350,15 +400,15 @@ function Ranking({ linhas }: { linhas: { nome: string; util: number; dom: number
   );
 }
 
-function BarrasHorizontais({ itens }: { itens: [string, number][] }) {
+function BarrasHorizontais({ itens, fmt = h, larguraValor = "3.5rem" }: { itens: [string, number][]; fmt?: (v: number) => string; larguraValor?: string }) {
   const max = Math.max(1, ...itens.map(([, v]) => v));
   return (
     <div className="space-y-1.5">
       {itens.map(([k, v]) => (
-        <div key={k} className="grid grid-cols-[8rem_1fr_3.5rem] items-center gap-2 text-xs" title={`${k}: ${h(v)}`}>
+        <div key={k} className="grid items-center gap-2 text-xs" style={{ gridTemplateColumns: `8rem 1fr ${larguraValor}` }} title={`${k}: ${fmt(v)}`}>
           <span className="truncate text-gray-700">{k}</span>
-          <div className="h-3.5"><div className="h-full rounded-[4px]" style={{ width: `${(v / max) * 100}%`, background: COR_UTIL }} /></div>
-          <span className="text-right tabular-nums text-gray-600">{h(v)}</span>
+          <div className="h-3.5"><div className="h-full rounded-[4px]" style={{ width: `${(Math.max(0, v) / max) * 100}%`, background: COR_UTIL }} /></div>
+          <span className="text-right tabular-nums text-gray-600">{fmt(v)}</span>
         </div>
       ))}
     </div>

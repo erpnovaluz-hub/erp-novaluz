@@ -1,7 +1,14 @@
 // Adicionais pré-fixados por dia (ex.: "Noite no shopping" R$ 50 por noite).
 // No lançamento: adicionais_dia = { "yyyy-mm-dd": { "<tipo_id>": valor } }.
 
-export type AdicionalFixo = { id: string; nome: string; sigla: string | null; valor: number; cor: string; ativo: boolean; ordem: number };
+export type AdicionalFixo = {
+  id: string; nome: string; sigla: string | null; valor: number; cor: string; ativo: boolean; ordem: number;
+  colaborador_ids?: string[] | null;   // vazio = vale para todos
+};
+
+// o adicional vale para este colaborador? (lista vazia = todos)
+export const adicionalVale = (a: AdicionalFixo, colaboradorId: string) =>
+  !a.colaborador_ids || a.colaborador_ids.length === 0 || a.colaborador_ids.includes(colaboradorId);
 export type AdicionaisDia = Record<string, Record<string, number>>;
 
 // classes estáticas (o Tailwind só gera o que aparece escrito no código)

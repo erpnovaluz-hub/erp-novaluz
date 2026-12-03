@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { formatCurrency } from "@/lib/format";
-import { corAdicional, siglaAdicional, totalAdicionaisDia, resumoAdicionaisDia, type AdicionalFixo, type AdicionaisDia } from "@/lib/adicionaisDia";
+import { adicionalVale, corAdicional, siglaAdicional, totalAdicionaisDia, resumoAdicionaisDia, type AdicionalFixo, type AdicionaisDia } from "@/lib/adicionaisDia";
 import { calcularFolha, ultimoDiaMes, pontoPadrao, contarPonto, contarDsrPerdidos, type Ponto, type PontoStatus } from "@/lib/folha";
 
 type Colab = { id: string; nome: string; cargo: string | null; salario_base: number | null; tipo_contrato: string | null; valor_diaria: number | null };
@@ -450,7 +450,7 @@ export default function CalculadoraFolha() {
           <div>
             <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-gray-400">Diárias do mês</h3>
             <CalendarioPonto competencia={competencia} ponto={ponto} setPonto={setPonto} contagem={cnt} diarista
-              adicionais={adicionaisFixos} adicDia={adicDia} setAdicDia={setAdicDia} />
+              adicionais={adicionaisFixos} adicDia={adicDia} setAdicDia={setAdicDia} colaboradorId={colaboradorId} />
           </div>
 
           <div>
@@ -506,7 +506,7 @@ export default function CalculadoraFolha() {
           <div>
             <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-gray-400">Apontamento do mês</h3>
             <CalendarioPonto competencia={competencia} ponto={ponto} setPonto={setPonto} contagem={cnt}
-              adicionais={adicionaisFixos} adicDia={adicDia} setAdicDia={setAdicDia} />
+              adicionais={adicionaisFixos} adicDia={adicDia} setAdicDia={setAdicDia} colaboradorId={colaboradorId} />
           </div>
 
           <Secao titulo="Outros descontos">
@@ -711,10 +711,10 @@ const ESTILO_PONTO: Record<PontoStatus, string> = {
 const ROTULO_PONTO: Record<PontoStatus, string> = { presente: "", falta: "Falta", atestado: "Atest.", feriado: "Fer.", folga: "Folga" };
 
 function CalendarioPonto({
-  competencia, ponto, setPonto, contagem, diarista = false, adicionais = [], adicDia = {}, setAdicDia,
+  competencia, ponto, setPonto, contagem, diarista = false, adicionais = [], adicDia = {}, setAdicDia, colaboradorId = "",
 }: {
   competencia: string; ponto: Ponto; setPonto: (p: Ponto) => void; diarista?: boolean;
-  adicionais?: AdicionalFixo[]; adicDia?: AdicionaisDia; setAdicDia?: (m: AdicionaisDia) => void;
+  adicionais?: AdicionalFixo[]; adicDia?: AdicionaisDia; setAdicDia?: (m: AdicionaisDia) => void; colaboradorId?: string;
   contagem: { presentes: number; faltas: number; atestados: number; feriados: number; folgas: number };
 }) {
   const [y, m] = competencia.split("-").map(Number);
@@ -727,7 +727,8 @@ function CalendarioPonto({
 
   // pincel: "" = marca presença/diária; id = marca/desmarca esse adicional no dia
   const [pincel, setPincel] = useState("");
-  const adicAtivos = adicionais.filter((a) => a.ativo);
+  // só os adicionais deste colaborador (os já marcados no mês continuam aparecendo no dia, mesmo se ele saiu da lista)
+  const adicAtivos = adicionais.filter((a) => a.ativo && adicionalVale(a, colaboradorId));
   const adicPorId = Object.fromEntries(adicionais.map((a) => [a.id, a]));
 
   const ciclar = (d: number) => {
