@@ -73,6 +73,27 @@ export default function DemonstrativoFolha() {
       dsrDias,
     });
 
+    if (l.diarista) {
+      const dias = Number(l.dias_trabalhados ?? 0);
+      const almoco = Math.round(dias * Number(l.almoco_dia ?? 0) * 100) / 100;
+      const passagem = Math.round(dias * Number(l.passagem_dia ?? 0) * 100) / 100;
+      const prov: Item[] = [
+        { label: `Diárias (${dias} × ${formatCurrency(Number(l.valor_diaria ?? 0))})`, valor: Number(l.salario_liquido) },
+        { label: `Almoço (${dias} dia(s))`, valor: almoco },
+        { label: `Passagem (${dias} dia(s))`, valor: passagem },
+        { label: "Adicional", valor: Number(l.adicional) },
+      ].filter((i) => i.valor !== 0);
+      const desc: Item[] = [{ label: "Desconto", valor: Number(l.desc_valor) }].filter((i) => i.valor !== 0);
+      // diarista: sem adiantamento — tudo no fechamento do fim do mês
+      const c2 = calcularFolha({
+        salario: 0, pctAdiantamento: 0, heUtilHoras: 0, heDomingoHoras: 0, faltas: 0, descHoras: 0,
+        descValor: Number(l.desc_valor), bonificacao: 0, adicional: Number(l.adicional), abonoFamilia: 0,
+        beneficios: Number(l.salario_liquido) + almoco + passagem, dsrDias: 0,
+      });
+      setLanc(l); setCalc(c2); setProventos(prov); setDescontos(desc); setCarregando(false);
+      return;
+    }
+
     const prov: Item[] = [
       { label: "Salário base", valor: Number(l.salario_liquido) },
       { label: `Horas extras ${Number(l.he_util_pct ?? 63)}% (${Number(l.he_util_horas) || 0}h)`, valor: c.extraUtil },
@@ -176,6 +197,12 @@ export default function DemonstrativoFolha() {
             <span className="text-xl font-bold tabular-nums">{formatCurrency(calc.totalMes)}</span>
           </div>
 
+          {lanc.diarista ? (
+            <div className="mt-4 rounded-lg bg-blue-50 p-3">
+              <p className="text-xs text-blue-700">Diarista · {Number(lanc.dias_trabalhados ?? 0)} diária(s) · vence {ultimoDiaMes(competencia).slice(8)}/{mes}/{ano.slice(2)}</p>
+              <p className="text-lg font-bold tabular-nums text-blue-900">{formatCurrency(calc.totalMes)}</p>
+            </div>
+          ) : (<>
           {/* forma de pagamento */}
           <div className="mt-4 grid grid-cols-2 gap-3">
             <div className="rounded-lg bg-amber-50 p-3">
@@ -203,6 +230,7 @@ export default function DemonstrativoFolha() {
             {calc.descontoDSR > 0 && <> · DSR = {calc.dsrDias} semana(s) com falta × 1 diária</>}.
             Documento interno de conferência — não substitui o holerite oficial.
           </p>
+          </>)}
         </div>
       )}
     </div>
