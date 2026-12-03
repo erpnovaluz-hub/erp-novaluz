@@ -83,10 +83,12 @@ export const GROUPS: GroupDef[] = [
   { key: "rh", label: "RH / Folha", icon: "🧑‍💼", extras: [
     { href: "/rh/calculadora", label: "Calculadora da folha", icon: "🧮" },
     { href: "/rh/horas-extras", label: "Horas extras (apontar/aprovar)", icon: "⏰" },
+    { href: "/rh/painel-horas", label: "Painel de horas", icon: "📈" },
     { href: "/rh/demonstrativo", label: "Demonstrativo (contracheque)", icon: "📄" },
     { href: "/rh/folha", label: "Folha do mês", icon: "🧾" },
     { href: "/rh/relatorio", label: "Relatório da folha", icon: "📊" },
     { href: "/rh/beneficios", label: "Tipos de benefício", icon: "🎁" },
+    { href: "/rh/adicionais", label: "Adicionais pré-fixados", icon: "🌙" },
     { href: "/e/colaboradores", label: "Colaboradores", icon: "👷" },
     { href: "/rh/colaboradores", label: "Relatório de colaboradores", icon: "📋" },
   ] },
