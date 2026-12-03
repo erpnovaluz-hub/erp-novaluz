@@ -95,7 +95,7 @@ export default function FolhaRelatorio() {
   const tot = useMemo(() => lancsF.reduce((a, l) => {
     const cam = camadasFechamento({
       salario: num(l.salario_liquido), adiantamento: num(l.adiantamento), descontos: num(l.descontos),
-      horasExtras: num(l.horas_extras), bonificacao: num(l.bonificacao), adicional: num(l.adicional),
+      horasExtras: num(l.horas_extras), bonificacao: num(l.bonificacao), adicional: num(l.adicional) + num(l.adicionais_dia_total),
       abonoFamilia: num(l.abono_familia), beneficios: num(l.total_beneficios),
     });
     return {

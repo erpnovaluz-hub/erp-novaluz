@@ -5,6 +5,7 @@ import { createClient } from "@/lib/supabase/client";
 import { formatCurrency } from "@/lib/format";
 import { calcularFolha, contarDsrPerdidos, ultimoDiaMes, type FolhaCalc, type Ponto } from "@/lib/folha";
 import PrintButton from "@/components/PrintButton";
+import { resumoAdicionaisDia, type AdicionaisDia } from "@/lib/adicionaisDia";
 
 type Colab = { id: string; nome: string; cargo: string | null };
 type Tipo = { id: string; nome: string };
@@ -55,10 +56,16 @@ export default function DemonstrativoFolha() {
     const l = lancs && lancs[0];
     if (!l) { setLanc(null); setCalc(null); setProventos([]); setDescontos([]); setCarregando(false); return; }
 
-    const [tpRes, bnRes] = await Promise.all([
+    const [tpRes, bnRes, afRes] = await Promise.all([
       supabase.from("folha_tipos_beneficio").select("id, nome").order("ordem").range(0, 999),
       supabase.from("folha_lancamento_beneficios").select("tipo_beneficio_id, valor").eq("lancamento_id", l.id),
+      supabase.from("folha_adicionais_fixos").select("id, nome").range(0, 999),
     ]);
+    // adicionais pré-fixados por dia (ex.: noite no shopping)
+    const nomeAdic = Object.fromEntries((afRes.data ?? []).map((a: any) => [a.id, a.nome]));
+    const adicItens: Item[] = Object.entries(resumoAdicionaisDia((l.adicionais_dia ?? {}) as AdicionaisDia))
+      .map(([id, r]) => ({ label: `${nomeAdic[id] ?? "Adicional"} (${r.qtd}×)`, valor: r.total }));
+    const adicDiaTotal = Number(l.adicionais_dia_total ?? 0);
     const tipoNome = Object.fromEntries((tpRes.data ?? []).map((t: Tipo) => [t.id, t.nome]));
     const bens = (bnRes.data ?? []).map((b: any) => ({ label: tipoNome[b.tipo_beneficio_id] ?? "Benefício", valor: Number(b.valor) }));
     const totalBeneficios = bens.reduce((s, b) => s + b.valor, 0);
@@ -68,7 +75,7 @@ export default function DemonstrativoFolha() {
       salario: Number(l.salario_liquido), pctAdiantamento: Number(l.pct_adiantamento ?? 40),
       heUtilHoras: Number(l.he_util_horas), heUtilPct: Number(l.he_util_pct ?? 63), heDomingoHoras: Number(l.he_domingo_horas),
       faltas: Number(l.faltas ?? 0), descHoras: Number(l.desc_horas), descValor: Number(l.desc_valor),
-      bonificacao: Number(l.bonificacao), adicional: Number(l.adicional), adicionalDia15: Number(l.adicional_dia15 ?? 0), abonoFamilia: Number(l.abono_familia),
+      bonificacao: Number(l.bonificacao), adicional: Number(l.adicional) + adicDiaTotal, adicionalDia15: Number(l.adicional_dia15 ?? 0), abonoFamilia: Number(l.abono_familia),
       beneficios: totalBeneficios,
       dsrDias,
     });
@@ -82,13 +89,14 @@ export default function DemonstrativoFolha() {
         { label: `Almoço (${dias} dia(s))`, valor: almoco },
         { label: `Passagem (${dias} dia(s))`, valor: passagem },
         { label: `Horas extras (${Number(l.he_util_horas) || 0}h útil · ${Number(l.he_domingo_horas) || 0}h dom/fer)`, valor: Number(l.horas_extras ?? 0) },
+        ...adicItens,
         { label: "Adicional", valor: Number(l.adicional) },
       ].filter((i) => i.valor !== 0);
       const desc: Item[] = [{ label: "Desconto", valor: Number(l.desc_valor) }].filter((i) => i.valor !== 0);
       // diarista: sem adiantamento — tudo no fechamento do fim do mês
       const c2 = calcularFolha({
         salario: 0, pctAdiantamento: 0, heUtilHoras: 0, heDomingoHoras: 0, faltas: 0, descHoras: 0,
-        descValor: Number(l.desc_valor), bonificacao: 0, adicional: Number(l.adicional), abonoFamilia: 0,
+        descValor: Number(l.desc_valor), bonificacao: 0, adicional: Number(l.adicional) + adicDiaTotal, abonoFamilia: 0,
         beneficios: Number(l.salario_liquido) + almoco + passagem + Number(l.horas_extras ?? 0), dsrDias: 0,
       });
       setLanc(l); setCalc(c2); setProventos(prov); setDescontos(desc); setCarregando(false);
@@ -101,6 +109,7 @@ export default function DemonstrativoFolha() {
       { label: `Horas extras 100% (${Number(l.he_domingo_horas) || 0}h)`, valor: c.extraDomingo },
       { label: "Bonificação / produção", valor: Number(l.bonificacao) },
       { label: "Adicional", valor: Number(l.adicional) },
+      ...adicItens,
       { label: "Adicional dia 15", valor: Number(l.adicional_dia15 ?? 0) },
       { label: "Abono família", valor: Number(l.abono_familia) },
       ...bens,

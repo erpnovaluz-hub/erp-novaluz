@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { formatCurrency } from "@/lib/format";
+import { corAdicional, siglaAdicional, totalAdicionaisDia, resumoAdicionaisDia, type AdicionalFixo, type AdicionaisDia } from "@/lib/adicionaisDia";
 import { calcularFolha, ultimoDiaMes, pontoPadrao, contarPonto, contarDsrPerdidos, type Ponto, type PontoStatus } from "@/lib/folha";
 
 type Colab = { id: string; nome: string; cargo: string | null; salario_base: number | null; tipo_contrato: string | null; valor_diaria: number | null };
@@ -58,6 +59,9 @@ export default function CalculadoraFolha() {
   const [dividir, setDividir] = useState(false);        // diarista: paga diárias até o corte no dia 15
   const [diaCorte, setDiaCorte] = useState("15");
   const [valorHoraDia, setValorHoraDia] = useState(""); // diarista: valor da hora (vazio = diária ÷ 8)
+  // adicionais pré-fixados marcados por dia (ex.: noite no shopping)
+  const [adicionaisFixos, setAdicionaisFixos] = useState<AdicionalFixo[]>([]);
+  const [adicDia, setAdicDia] = useState<AdicionaisDia>({});
   // horas extras aprovadas no lançador (mês)
   const [heAprov, setHeAprov] = useState({ util: 0, domingo: 0, pend: 0 });
 
@@ -87,6 +91,8 @@ export default function CalculadoraFolha() {
         .filter((x) => x.ativo !== false || x.id === colaboradorId)
         .map((x) => (x.ativo === false ? { ...x, nome: `${x.nome} (desligado)` } : x)));
       setTipos(t.data ?? []);
+      const { data: af } = await supabase.from("folha_adicionais_fixos").select("*").order("ordem").order("nome").range(0, 999);
+      setAdicionaisFixos((af ?? []) as AdicionalFixo[]);
       if (!colaboradorId && c.data && c.data.length) setColaboradorId(c.data[0].id);
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -154,6 +160,7 @@ export default function CalculadoraFolha() {
     setAdicionalDia15(l ? String(l.adicional_dia15 ?? "") : "");
     setAbono(l ? String(l.abono_familia ?? "") : "");
     setObservacao(l?.observacao ?? "");
+    setAdicDia((l?.adicionais_dia ?? {}) as AdicionaisDia);
     setBeneficios(bens);
     setCarregando(false);
   }, [supabase, colaboradorId, competencia, tipos, colabs]);
@@ -169,7 +176,7 @@ export default function CalculadoraFolha() {
     salario: num(salario), pctAdiantamento: num(pct),
     heUtilHoras: num(heUtil), heUtilPct: num(heUtilPct), heDomingoHoras: num(heDomingo),
     faltas: cnt.faltas, descHoras: num(descHoras), descValor: num(descValor),
-    bonificacao: num(bonificacao), adicional: num(adicional), adicionalDia15: num(adicionalDia15), abonoFamilia: num(abono),
+    bonificacao: num(bonificacao), adicional: num(adicional) + totalAdicionaisDia(adicDia), adicionalDia15: num(adicionalDia15), abonoFamilia: num(abono),
     beneficios: totalBeneficios,
     dsrDias,
   });
@@ -181,17 +188,21 @@ export default function CalculadoraFolha() {
     passagem: Math.round(dias * num(passagemDia) * 100) / 100,
   };
   const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+  const adicDiaTotal = totalAdicionaisDia(adicDia);
+  const adicDiaResumo = resumoAdicionaisDia(adicDia);
+  const nomeAdic = (id: string) => adicionaisFixos.find((a) => a.id === id)?.nome ?? "Adicional";
   const valorHoraDiarista = num(valorHoraDia) || r2(num(valorDiaria) / 8);
   const heDia = {
     util: r2(num(heUtil) * valorHoraDiarista * (1 + num(heUtilPct) / 100)),
     domingo: r2(num(heDomingo) * valorHoraDiarista * 2),
   };
   const heDiaTotal = r2(heDia.util + heDia.domingo);
-  const totalDiarista = r2(dia.diarias + dia.almoco + dia.passagem + heDiaTotal + num(adicional) - num(descValor));
+  const totalDiarista = r2(dia.diarias + dia.almoco + dia.passagem + heDiaTotal + adicDiaTotal + num(adicional) - num(descValor));
   // 2 pagamentos: diárias até o dia de corte saem no dia 15; o resto (diárias seguintes, HE, adicional, desconto) no fim do mês
   const corte = Math.min(31, Math.max(1, Math.round(num(diaCorte)) || 15));
   const dias1 = Object.entries(ponto).filter(([k, v]) => v === "presente" && Number(k.slice(8)) <= corte).length;
-  const adiantDiarista = dividir ? r2(dias1 * (num(valorDiaria) + num(almocoDia) + num(passagemDia))) : 0;
+  const adicDia1 = totalAdicionaisDia(adicDia, corte); // adicionais de dias até o corte saem no dia 15
+  const adiantDiarista = dividir ? r2(dias1 * (num(valorDiaria) + num(almocoDia) + num(passagemDia)) + adicDia1) : 0;
   const fechDiarista = r2(totalDiarista - adiantDiarista);
   const valAdiant = diarista ? adiantDiarista : calc.adiantamentoTotal;
   const valFech = diarista ? fechDiarista : calc.fechamento;
@@ -216,6 +227,8 @@ export default function CalculadoraFolha() {
         dia_corte: corte,
         adiantamento_valor: adiantDiarista, // o que sai no dia 15 (0 = tudo no fim do mês)
         valor_hora_diarista: num(valorHoraDia),
+        adicionais_dia: adicDia,
+        adicionais_dia_total: adicDiaTotal,
         he_util_horas: num(heUtil), he_util_pct: num(heUtilPct), he_domingo_horas: num(heDomingo),
         faltas: 0, feriados: 0, desc_horas: 0,
         desc_valor: num(descValor),
@@ -227,6 +240,8 @@ export default function CalculadoraFolha() {
         colaborador_id: colaboradorId,
         diarista: false,
         adiantamento_valor: null,
+        adicionais_dia: adicDia,
+        adicionais_dia_total: adicDiaTotal,
         competencia,
         salario_liquido: num(salario),
         pct_adiantamento: num(pct),
@@ -434,7 +449,8 @@ export default function CalculadoraFolha() {
 
           <div>
             <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-gray-400">Diárias do mês</h3>
-            <CalendarioPonto competencia={competencia} ponto={ponto} setPonto={setPonto} contagem={cnt} diarista />
+            <CalendarioPonto competencia={competencia} ponto={ponto} setPonto={setPonto} contagem={cnt} diarista
+              adicionais={adicionaisFixos} adicDia={adicDia} setAdicDia={setAdicDia} />
           </div>
 
           <div>
@@ -489,7 +505,8 @@ export default function CalculadoraFolha() {
 
           <div>
             <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-gray-400">Apontamento do mês</h3>
-            <CalendarioPonto competencia={competencia} ponto={ponto} setPonto={setPonto} contagem={cnt} />
+            <CalendarioPonto competencia={competencia} ponto={ponto} setPonto={setPonto} contagem={cnt}
+              adicionais={adicionaisFixos} adicDia={adicDia} setAdicDia={setAdicDia} />
           </div>
 
           <Secao titulo="Outros descontos">
@@ -516,6 +533,9 @@ export default function CalculadoraFolha() {
             <Linha label={`Passagem (${dias} × ${formatCurrency(num(passagemDia))})`} valor={dia.passagem} />
             {heDia.util > 0 && <Linha label={`Extra dia útil (${fmtH(num(heUtil))} × ${heUtilPct}%)`} valor={heDia.util} sub={`hora ${formatCurrency(valorHoraDiarista)}`} />}
             {heDia.domingo > 0 && <Linha label={`Extra dom/fer (${fmtH(num(heDomingo))} × 100%)`} valor={heDia.domingo} />}
+            {Object.entries(adicDiaResumo).map(([id, r]) => (
+              <Linha key={id} label={`${nomeAdic(id)} (${r.qtd}×)`} valor={r.total} />
+            ))}
             <Linha label="Adicional" valor={num(adicional)} />
             <Linha label="Desconto" valor={-num(descValor)} negativo />
             <div className="my-2 border-t border-gray-100" />
@@ -525,7 +545,7 @@ export default function CalculadoraFolha() {
                   <span className="text-sm font-medium text-amber-800">Dia 15</span>
                   <span className="text-lg font-bold tabular-nums text-amber-900">{formatCurrency(adiantDiarista)}</span>
                 </div>
-                <p className="text-xs text-amber-700/80">{dias1} diária(s) até o dia {corte} (diária + almoço + passagem)</p>
+                <p className="text-xs text-amber-700/80">{dias1} diária(s) até o dia {corte} (diária + almoço + passagem){adicDia1 > 0 ? ` + ${formatCurrency(adicDia1)} de adicionais` : ""}</p>
               </div>
               <div className="mb-2 rounded-lg bg-blue-50 p-3">
                 <div className="flex items-center justify-between">
@@ -574,6 +594,9 @@ export default function CalculadoraFolha() {
             <div className="my-2 border-t border-gray-100" />
             <Linha label={`Benefícios (${cnt.presentes}d)`} valor={totalBeneficios} />
             <Linha label="Bonif./adicional/abono" valor={num(bonificacao) + num(adicional) + num(abono)} />
+            {Object.entries(adicDiaResumo).map(([id, r]) => (
+              <Linha key={id} label={`${nomeAdic(id)} (${r.qtd}×)`} valor={r.total} />
+            ))}
             {cnt.faltas > 0 && <Linha label={`Faltas (${cnt.faltas}d)`} valor={-calc.descontoFaltas} negativo />}
             {calc.descontoDSR > 0 && <Linha label="DSR sobre faltas" valor={-calc.descontoDSR} negativo sub={`${calc.dsrDias} DSR × diária`} />}
             <Linha label="Total descontos" valor={-calc.totalDescontos} negativo />
@@ -688,9 +711,10 @@ const ESTILO_PONTO: Record<PontoStatus, string> = {
 const ROTULO_PONTO: Record<PontoStatus, string> = { presente: "", falta: "Falta", atestado: "Atest.", feriado: "Fer.", folga: "Folga" };
 
 function CalendarioPonto({
-  competencia, ponto, setPonto, contagem, diarista = false,
+  competencia, ponto, setPonto, contagem, diarista = false, adicionais = [], adicDia = {}, setAdicDia,
 }: {
   competencia: string; ponto: Ponto; setPonto: (p: Ponto) => void; diarista?: boolean;
+  adicionais?: AdicionalFixo[]; adicDia?: AdicionaisDia; setAdicDia?: (m: AdicionaisDia) => void;
   contagem: { presentes: number; faltas: number; atestados: number; feriados: number; folgas: number };
 }) {
   const [y, m] = competencia.split("-").map(Number);
@@ -701,7 +725,23 @@ function CalendarioPonto({
     ? (ponto[chave(d)] === "presente" ? "presente" : "folga")
     : ponto[chave(d)] ?? (new Date(y, m - 1, d).getDay() === 0 ? "folga" : "presente");
 
+  // pincel: "" = marca presença/diária; id = marca/desmarca esse adicional no dia
+  const [pincel, setPincel] = useState("");
+  const adicAtivos = adicionais.filter((a) => a.ativo);
+  const adicPorId = Object.fromEntries(adicionais.map((a) => [a.id, a]));
+
   const ciclar = (d: number) => {
+    if (pincel && setAdicDia) {
+      const a = adicPorId[pincel];
+      if (!a) return;
+      const k = chave(d);
+      const doDia = { ...(adicDia[k] ?? {}) };
+      if (pincel in doDia) delete doDia[pincel]; else doDia[pincel] = Number(a.valor);
+      const novo = { ...adicDia };
+      if (Object.keys(doDia).length) novo[k] = doDia; else delete novo[k];
+      setAdicDia(novo);
+      return;
+    }
     if (diarista) { // diarista: só liga/desliga a diária (domingo também pode)
       const k = chave(d);
       const novo = { ...ponto };
@@ -717,18 +757,48 @@ function CalendarioPonto({
 
   return (
     <div>
+      {adicAtivos.length > 0 && setAdicDia && (
+        <div className="mb-2 flex flex-wrap items-center gap-1.5 text-xs">
+          <span className="text-gray-500">Clique marca:</span>
+          <button type="button" onClick={() => setPincel("")}
+            className={`rounded-full px-2 py-0.5 ring-1 ${pincel === "" ? "bg-green-600 text-white ring-green-600" : "bg-white text-gray-600 ring-gray-200 hover:bg-gray-50"}`}>
+            {diarista ? "✓ Diária" : "Presença / falta"}
+          </button>
+          {adicAtivos.map((a) => (
+            <button key={a.id} type="button" onClick={() => setPincel(pincel === a.id ? "" : a.id)} title={`${a.nome} · ${formatCurrency(Number(a.valor))}/dia`}
+              className={`rounded-full px-2 py-0.5 ring-1 ${pincel === a.id ? `${corAdicional(a.cor).chip} ring-transparent` : "bg-white text-gray-600 ring-gray-200 hover:bg-gray-50"}`}>
+              🌙 {a.nome} <span className="opacity-70">{formatCurrency(Number(a.valor))}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      {pincel && adicPorId[pincel] && (
+        <p className="mb-1 text-[11px] text-indigo-700">Clique nos dias em que teve <b>{adicPorId[pincel].nome}</b>. Clique de novo para tirar.</p>
+      )}
       <div className="grid grid-cols-7 gap-1 text-center">
         {DOW.map((h) => <div key={h} className="text-[10px] font-medium text-gray-400">{h}</div>)}
         {Array.from({ length: offset }).map((_, i) => <div key={`x${i}`} />)}
         {Array.from({ length: diasMes }, (_, i) => i + 1).map((d) => {
           const s = status(d);
-          const domingo = !diarista && new Date(y, m - 1, d).getDay() === 0;
+          const domingo = !pincel && !diarista && new Date(y, m - 1, d).getDay() === 0;
+          const adicsDoDia = Object.keys(adicDia[chave(d)] ?? {}).map((id) => adicPorId[id]).filter(Boolean) as AdicionalFixo[];
           return (
             <button key={d} type="button" onClick={() => ciclar(d)} disabled={domingo}
-              title={domingo ? "Domingo (folga)" : diarista ? "Clique para marcar/desmarcar a diária" : "Clique para alternar"}
-              className={`flex h-11 flex-col items-center justify-center rounded-md border text-xs ${diarista ? (s === "presente" ? "border-green-400 bg-green-100 text-green-800" : "border-gray-200 bg-white text-gray-400") : ESTILO_PONTO[s]} ${domingo ? "cursor-default opacity-70" : "hover:ring-2 hover:ring-brand-300"}`}>
+              title={[
+                domingo ? "Domingo (folga)" : pincel ? "Clique para marcar/desmarcar o adicional" : diarista ? "Clique para marcar/desmarcar a diária" : "Clique para alternar",
+                ...adicsDoDia.map((a) => `🌙 ${a.nome}`),
+              ].join("\n")}
+              className={`relative flex h-12 flex-col items-center justify-center rounded-md border text-xs ${diarista ? (s === "presente" ? "border-green-400 bg-green-100 text-green-800" : "border-gray-200 bg-white text-gray-400") : ESTILO_PONTO[s]} ${domingo ? "cursor-default opacity-70" : "hover:ring-2 hover:ring-brand-300"}`}>
               <span className="font-semibold leading-none">{d}</span>
               <span className="mt-0.5 text-[9px] leading-none">{diarista ? (s === "presente" ? "✓ Diária" : "") : ROTULO_PONTO[s]}</span>
+              {adicsDoDia.length > 0 && (
+                <span className="mt-0.5 flex gap-0.5">
+                  {adicsDoDia.slice(0, 2).map((a) => (
+                    <span key={a.id} className={`rounded px-0.5 text-[7px] font-bold leading-tight ${corAdicional(a.cor).chip}`}>{siglaAdicional(a)}</span>
+                  ))}
+                  {adicsDoDia.length > 2 && <span className="text-[7px] leading-tight">+{adicsDoDia.length - 2}</span>}
+                </span>
+              )}
             </button>
           );
         })}

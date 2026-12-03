@@ -22,7 +22,7 @@ type Linha = {
   bonificacao: number;
   adicional: number;
   abono_familia: number;
-  diaria_extras: number;              // diarista: almoço + passagem do mês (só leitura aqui)
+  diaria_extras: number;              // diarista: almoço + passagem; todos: adicionais por dia (só leitura aqui)
   adiant_fixo: number | null;         // diarista: valor do dia 15 gravado pela calculadora
   salario_liquido: string;
   horas_extras: string;
@@ -108,7 +108,8 @@ export default function FolhaView() {
         adicional: Number(l?.adicional ?? 0),
         abono_familia: Number(l?.abono_familia ?? 0),
         adiant_fixo: l?.diarista ? Number(l.adiantamento_valor ?? 0) : null,
-        diaria_extras: l?.diarista ? Number(l.dias_trabalhados ?? 0) * (Number(l.almoco_dia ?? 0) + Number(l.passagem_dia ?? 0)) : 0,
+        diaria_extras: (l?.diarista ? Number(l.dias_trabalhados ?? 0) * (Number(l.almoco_dia ?? 0) + Number(l.passagem_dia ?? 0)) : 0)
+          + Number(l?.adicionais_dia_total ?? 0),
         salario_liquido: l ? String(l.salario_liquido ?? "") : "",
         horas_extras: l ? String(l.horas_extras ?? "") : "",
         descontos: l ? String(l.descontos ?? "") : "",
