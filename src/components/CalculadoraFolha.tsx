@@ -55,6 +55,11 @@ export default function CalculadoraFolha() {
   const [valorDiaria, setValorDiaria] = useState("");
   const [almocoDia, setAlmocoDia] = useState("");
   const [passagemDia, setPassagemDia] = useState("");
+  const [dividir, setDividir] = useState(false);        // diarista: paga diárias até o corte no dia 15
+  const [diaCorte, setDiaCorte] = useState("15");
+  const [valorHoraDia, setValorHoraDia] = useState(""); // diarista: valor da hora (vazio = diária ÷ 8)
+  // horas extras aprovadas no lançador (mês)
+  const [heAprov, setHeAprov] = useState({ util: 0, domingo: 0, pend: 0 });
 
   // ids do lançamento carregado
   const [lancId, setLancId] = useState<string | null>(null);
@@ -110,12 +115,25 @@ export default function CalculadoraFolha() {
     // diarista sem lançamento no mês: repete almoço/passagem do último mês lançado
     let anterior: any = null;
     if (ehDiarista && !l) {
-      const { data: ant } = await supabase.from("folha_lancamentos").select("almoco_dia, passagem_dia, valor_diaria")
+      const { data: ant } = await supabase.from("folha_lancamentos").select("almoco_dia, passagem_dia, valor_diaria, dividir_quinzena, dia_corte, valor_hora_diarista")
         .eq("colaborador_id", colaboradorId).eq("diarista", true).lt("competencia", competencia)
         .order("competencia", { ascending: false }).limit(1);
       anterior = ant && ant[0];
     }
+    // horas extras do lançador (aprovadas e pendentes) no mês
+    const fimMes = ultimoDiaMes(competencia);
+    const { data: hes } = await supabase.from("horas_extras").select("horas, tipo, status")
+      .eq("colaborador_id", colaboradorId).gte("data", competencia).lte("data", fimMes).neq("status", "reprovado").range(0, 999);
+    const aprov = { util: 0, domingo: 0, pend: 0 };
+    for (const h of (hes ?? []) as any[]) {
+      if (h.status === "aprovado") aprov[h.tipo as "util" | "domingo"] += Number(h.horas);
+      else aprov.pend += Number(h.horas);
+    }
+    setHeAprov(aprov);
     setDiarista(ehDiarista);
+    setDividir(l?.diarista ? !!l.dividir_quinzena : !!anterior?.dividir_quinzena);
+    setDiaCorte(String(l?.diarista ? l.dia_corte ?? 15 : anterior?.dia_corte ?? 15));
+    setValorHoraDia(l?.diarista && Number(l.valor_hora_diarista) > 0 ? String(l.valor_hora_diarista) : anterior && Number(anterior.valor_hora_diarista) > 0 ? String(anterior.valor_hora_diarista) : "");
     setValorDiaria(l?.diarista ? String(l.valor_diaria ?? "") : String(c?.valor_diaria ?? anterior?.valor_diaria ?? ""));
     setAlmocoDia(l?.diarista ? String(l.almoco_dia ?? "") : anterior ? String(anterior.almoco_dia ?? "") : "");
     setPassagemDia(l?.diarista ? String(l.passagem_dia ?? "") : anterior ? String(anterior.passagem_dia ?? "") : "");
@@ -124,9 +142,10 @@ export default function CalculadoraFolha() {
     setTituloFechId(l?.titulo_fechamento_id ?? null);
     setSalario(l ? String(l.salario_liquido ?? "") : (c?.salario_base != null ? String(c.salario_base) : ""));
     setPct(l ? String(l.pct_adiantamento ?? "40") : "40");
-    setHeUtil(l ? String(l.he_util_horas ?? "") : "");
+    // sem lançamento no mês: já vem com as horas extras aprovadas no lançador
+    setHeUtil(l ? String(l.he_util_horas ?? "") : aprov.util ? String(aprov.util) : "");
     setHeUtilPct(l ? String(l.he_util_pct ?? "63") : "63");
-    setHeDomingo(l ? String(l.he_domingo_horas ?? "") : "");
+    setHeDomingo(l ? String(l.he_domingo_horas ?? "") : aprov.domingo ? String(aprov.domingo) : "");
     setPonto(l && l.ponto && Object.keys(l.ponto).length ? (l.ponto as Ponto) : ehDiarista ? {} : pontoPadrao(competencia));
     setDescHoras(l ? String(l.desc_horas ?? "") : "");
     setDescValor(l ? String(l.desc_valor ?? "") : "");
@@ -161,7 +180,22 @@ export default function CalculadoraFolha() {
     almoco: Math.round(dias * num(almocoDia) * 100) / 100,
     passagem: Math.round(dias * num(passagemDia) * 100) / 100,
   };
-  const totalDiarista = Math.round((dia.diarias + dia.almoco + dia.passagem + num(adicional) - num(descValor)) * 100) / 100;
+  const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+  const valorHoraDiarista = num(valorHoraDia) || r2(num(valorDiaria) / 8);
+  const heDia = {
+    util: r2(num(heUtil) * valorHoraDiarista * (1 + num(heUtilPct) / 100)),
+    domingo: r2(num(heDomingo) * valorHoraDiarista * 2),
+  };
+  const heDiaTotal = r2(heDia.util + heDia.domingo);
+  const totalDiarista = r2(dia.diarias + dia.almoco + dia.passagem + heDiaTotal + num(adicional) - num(descValor));
+  // 2 pagamentos: diárias até o dia de corte saem no dia 15; o resto (diárias seguintes, HE, adicional, desconto) no fim do mês
+  const corte = Math.min(31, Math.max(1, Math.round(num(diaCorte)) || 15));
+  const dias1 = Object.entries(ponto).filter(([k, v]) => v === "presente" && Number(k.slice(8)) <= corte).length;
+  const adiantDiarista = dividir ? r2(dias1 * (num(valorDiaria) + num(almocoDia) + num(passagemDia))) : 0;
+  const fechDiarista = r2(totalDiarista - adiantDiarista);
+  const valAdiant = diarista ? adiantDiarista : calc.adiantamentoTotal;
+  const valFech = diarista ? fechDiarista : calc.fechamento;
+  const usarHeAprovadas = () => { setHeUtil(heAprov.util ? String(heAprov.util) : ""); setHeDomingo(heAprov.domingo ? String(heAprov.domingo) : ""); };
 
   async function salvar(): Promise<boolean> {
     if (!colaboradorId) { setErro("Escolha um colaborador."); return false; }
@@ -177,16 +211,22 @@ export default function CalculadoraFolha() {
         dias_trabalhados: dias,
         ponto,
         salario_liquido: dia.diarias,     // dias × diária (entra como "salário" nos relatórios)
-        pct_adiantamento: 0,              // diarista não tem adiantamento do dia 15
-        he_util_horas: 0, he_domingo_horas: 0, faltas: 0, feriados: 0, desc_horas: 0,
+        pct_adiantamento: 0,
+        dividir_quinzena: dividir,
+        dia_corte: corte,
+        adiantamento_valor: adiantDiarista, // o que sai no dia 15 (0 = tudo no fim do mês)
+        valor_hora_diarista: num(valorHoraDia),
+        he_util_horas: num(heUtil), he_util_pct: num(heUtilPct), he_domingo_horas: num(heDomingo),
+        faltas: 0, feriados: 0, desc_horas: 0,
         desc_valor: num(descValor),
         bonificacao: 0, adicional: num(adicional), adicional_dia15: 0, abono_familia: 0,
-        horas_extras: 0,
+        horas_extras: heDiaTotal,         // R$ (para as views)
         descontos: num(descValor),
         observacao: observacao || null,
       } : {
         colaborador_id: colaboradorId,
         diarista: false,
+        adiantamento_valor: null,
         competencia,
         salario_liquido: num(salario),
         pct_adiantamento: num(pct),
@@ -238,13 +278,19 @@ export default function CalculadoraFolha() {
   }
 
   async function gerarTitulos(quais: "ambos" | "adiantamento" | "fechamento" = "ambos") {
-    if (diarista) quais = "fechamento";
+    if (diarista && !dividir) quais = "fechamento";
     const descConfirma =
-      diarista ? `a conta das diárias (${dias} dia(s) · ${formatCurrency(totalDiarista)}, vence no último dia do mês)`
+      diarista && !dividir ? `a conta das diárias (${dias} dia(s) · ${formatCurrency(totalDiarista)}, vence no último dia do mês)`
+      : diarista && quais === "ambos" ? `as 2 contas das diárias:
+• Dia 15: ${formatCurrency(valAdiant)} (diárias até dia ${corte})
+• Fim do mês: ${formatCurrency(valFech)}`
       : quais === "adiantamento" ? "a conta do Adiantamento (vence dia 15)"
       : quais === "fechamento" ? "a conta do Fechamento (vence no último dia do mês)"
       : "as 2 contas a pagar:\n• Adiantamento (vence dia 15)\n• Fechamento (vence no último dia do mês)";
-    if (!confirm(`Gerar/atualizar ${descConfirma}\nColaborador: ${colab?.nome} — ${MESES[+mes - 1]}/${ano}?`)) return;
+    const aviso = diarista && !dividir && tituloAdiantId
+      ? "\n\n⚠️ Já existe uma conta do dia 15 neste mês. Com o pagamento único ela continua lá — exclua em Contas a Pagar se não for usar."
+      : "";
+    if (!confirm(`Gerar/atualizar ${descConfirma}\nColaborador: ${colab?.nome} — ${MESES[+mes - 1]}/${ano}?${aviso}`)) return;
     setGerando(true); setErro(null); setMsg(null);
     const ok = await salvar();
     if (!ok) { setGerando(false); return; }
@@ -259,8 +305,8 @@ export default function CalculadoraFolha() {
           atualId: tituloAdiantId,
           setId: setTituloAdiantId,
           campoLanc: "titulo_adiantamento_id",
-          descricao: `Adiantamento ${rotulo} — ${colab?.nome}`,
-          valor: calc.adiantamentoTotal,
+          descricao: diarista ? `Diárias 1ª parte (até dia ${corte}) ${rotulo} — ${colab?.nome}` : `Adiantamento ${rotulo} — ${colab?.nome}`,
+          valor: valAdiant,
           vencimento: vencAdiant,
           catId,
         });
@@ -270,14 +316,14 @@ export default function CalculadoraFolha() {
           atualId: tituloFechId,
           setId: setTituloFechId,
           campoLanc: "titulo_fechamento_id",
-          descricao: diarista ? `Diárias ${rotulo} — ${colab?.nome}` : `Folha (fechamento) ${rotulo} — ${colab?.nome}`,
-          valor: diarista ? totalDiarista : calc.fechamento,
+          descricao: diarista ? `Diárias${dividir ? " (fechamento)" : ""} ${rotulo} — ${colab?.nome}` : `Folha (fechamento) ${rotulo} — ${colab?.nome}`,
+          valor: valFech,
           vencimento: vencFech,
           catId,
         });
       }
       const oquefoi =
-        diarista ? "Conta das diárias gerada (último dia do mês)."
+        diarista && !dividir ? "Conta das diárias gerada (último dia do mês)."
         : quais === "adiantamento" ? "Conta gerada: adiantamento (dia 15)."
         : quais === "fechamento" ? "Conta gerada: fechamento (último dia)."
         : "Contas a pagar geradas: adiantamento (dia 15) e fechamento (último dia).";
@@ -291,6 +337,7 @@ export default function CalculadoraFolha() {
     atualId: string | null; setId: (v: string) => void; campoLanc: string;
     descricao: string; valor: number; vencimento: string; catId: string | null;
   }) {
+    if (!o.atualId && o.valor <= 0) return; // nada a pagar nessa parcela
     const base = {
       tipo: "pagar", descricao: o.descricao, valor: o.valor, categoria_id: o.catId,
       competencia, vencimento: o.vencimento, origem: "folha", referencia_id: colaboradorId,
@@ -308,6 +355,48 @@ export default function CalculadoraFolha() {
       o.setId(data.id);
     }
   }
+
+  const fmtH = (h: number) => `${h.toLocaleString("pt-BR", { maximumFractionDigits: 2 })}h`;
+  const temHeLancador = heAprov.util + heAprov.domingo + heAprov.pend > 0;
+  const heIgualLancador = num(heUtil) === heAprov.util && num(heDomingo) === heAprov.domingo;
+  const blocoHE = (
+    <div>
+      <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-gray-400">Horas extras</h3>
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-md bg-gray-50 px-3 py-2 text-xs text-gray-600">
+        {temHeLancador ? (
+          <span>
+            ⏰ Lançador: <b>{fmtH(heAprov.util)}</b> útil · <b>{fmtH(heAprov.domingo)}</b> dom/fer aprovadas
+            {heAprov.pend > 0 && <span className="text-amber-700"> · {fmtH(heAprov.pend)} pendente de aprovação</span>}
+          </span>
+        ) : <span>⏰ Nenhuma hora extra lançada no mês.</span>}
+        <span className="flex gap-3">
+          {temHeLancador && !heIgualLancador && (
+            <button type="button" className="font-medium text-brand-600 hover:underline" onClick={usarHeAprovadas}>Usar as aprovadas</button>
+          )}
+          {temHeLancador && heIgualLancador && <span className="text-green-600">✓ em uso</span>}
+          <a className="text-brand-600 hover:underline" href="/rh/horas-extras">abrir lançador</a>
+        </span>
+      </div>
+      <div className="grid grid-cols-2 gap-3">
+        {diarista && (
+          <Campo label="Valor da hora (R$)" dica="vazio = diária ÷ 8">
+            <input type="number" step="0.01" inputMode="decimal"
+              className="w-full rounded-md border border-gray-200 px-2 py-1.5 text-right tabular-nums focus:border-brand-400 focus:outline-none"
+              value={valorHoraDia} onChange={(e) => setValorHoraDia(e.target.value)} placeholder={valorHoraDiarista ? valorHoraDiarista.toFixed(2) : "0,00"} />
+          </Campo>
+        )}
+        <Campo label="Horas dia útil" dica={`${heUtilPct}%`}><Inp valor={heUtil} onChange={setHeUtil} /></Campo>
+        <Campo label="Adicional dia útil">
+          <select className="w-full rounded-md border border-gray-200 px-2 py-1.5 text-right tabular-nums focus:border-brand-400 focus:outline-none"
+            value={heUtilPct} onChange={(e) => setHeUtilPct(e.target.value)}>
+            <option value="50">50%</option>
+            <option value="63">63%</option>
+          </select>
+        </Campo>
+        <Campo label="Horas domingo/feriado" dica="100%"><Inp valor={heDomingo} onChange={setHeDomingo} /></Campo>
+      </div>
+    </div>
+  );
 
   return (
     <div className="max-w-5xl">
@@ -335,7 +424,7 @@ export default function CalculadoraFolha() {
         <div className="card space-y-4 p-4 lg:col-span-3">
           {diarista ? (<>
           <p className="rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-800">
-            👷 <b>Diarista</b> — marque no calendário os dias em que ele fez diária. Sem adiantamento do dia 15: uma conta só no fim do mês.
+            👷 <b>Diarista</b> — marque no calendário os dias em que ele fez diária.
           </p>
           <Secao titulo="Diária">
             <Campo label="Valor da diária (R$)"><Inp valor={valorDiaria} onChange={setValorDiaria} /></Campo>
@@ -347,6 +436,24 @@ export default function CalculadoraFolha() {
             <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-gray-400">Diárias do mês</h3>
             <CalendarioPonto competencia={competencia} ponto={ponto} setPonto={setPonto} contagem={cnt} diarista />
           </div>
+
+          <div>
+            <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-gray-400">Pagamento</h3>
+            <label className="flex items-center gap-2 text-sm text-gray-700">
+              <input type="checkbox" checked={dividir} onChange={(e) => setDividir(e.target.checked)} />
+              Dividir em 2 pagamentos (dia 15 e fim do mês)
+            </label>
+            {dividir ? (
+              <div className="mt-2 flex flex-wrap items-center gap-2 text-sm text-gray-600">
+                Diárias até o dia
+                <input type="number" min={1} max={31} className="w-16 rounded-md border border-gray-200 px-2 py-1 text-right tabular-nums focus:border-brand-400 focus:outline-none"
+                  value={diaCorte} onChange={(e) => setDiaCorte(e.target.value)} />
+                saem no dia 15 <span className="text-gray-400">({dias1} diária(s))</span>; o resto, as horas extras, adicional e desconto ficam para o fim do mês.
+              </div>
+            ) : <p className="mt-1 text-[11px] text-gray-400">Desmarcado: uma conta só, no fim do mês.</p>}
+          </div>
+
+          {blocoHE}
 
           <Secao titulo="Adicional / desconto">
             <Campo label="Adicional (R$)"><Inp valor={adicional} onChange={setAdicional} /></Campo>
@@ -372,17 +479,7 @@ export default function CalculadoraFolha() {
             </Secao>
           )}
 
-          <Secao titulo="Horas extras">
-            <Campo label="Horas dia útil" dica={`${heUtilPct}%`}><Inp valor={heUtil} onChange={setHeUtil} /></Campo>
-            <Campo label="Adicional dia útil">
-              <select className="w-full rounded-md border border-gray-200 px-2 py-1.5 text-right tabular-nums focus:border-brand-400 focus:outline-none"
-                value={heUtilPct} onChange={(e) => setHeUtilPct(e.target.value)}>
-                <option value="50">50%</option>
-                <option value="63">63%</option>
-              </select>
-            </Campo>
-            <Campo label="Horas domingo/feriado" dica="100%"><Inp valor={heDomingo} onChange={setHeDomingo} /></Campo>
-          </Secao>
+          {blocoHE}
 
           <Secao titulo="Bonificação / adicionais">
             <Campo label="Bonificação/produção (R$)"><Inp valor={bonificacao} onChange={setBonificacao} /></Campo>
@@ -417,21 +514,53 @@ export default function CalculadoraFolha() {
             <Linha label={`Diárias (${dias} × ${formatCurrency(num(valorDiaria))})`} valor={dia.diarias} />
             <Linha label={`Almoço (${dias} × ${formatCurrency(num(almocoDia))})`} valor={dia.almoco} />
             <Linha label={`Passagem (${dias} × ${formatCurrency(num(passagemDia))})`} valor={dia.passagem} />
+            {heDia.util > 0 && <Linha label={`Extra dia útil (${fmtH(num(heUtil))} × ${heUtilPct}%)`} valor={heDia.util} sub={`hora ${formatCurrency(valorHoraDiarista)}`} />}
+            {heDia.domingo > 0 && <Linha label={`Extra dom/fer (${fmtH(num(heDomingo))} × 100%)`} valor={heDia.domingo} />}
             <Linha label="Adicional" valor={num(adicional)} />
             <Linha label="Desconto" valor={-num(descValor)} negativo />
             <div className="my-2 border-t border-gray-100" />
+            {dividir && (<>
+              <div className="mb-2 rounded-lg bg-amber-50 p-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-sm font-medium text-amber-800">Dia 15</span>
+                  <span className="text-lg font-bold tabular-nums text-amber-900">{formatCurrency(adiantDiarista)}</span>
+                </div>
+                <p className="text-xs text-amber-700/80">{dias1} diária(s) até o dia {corte} (diária + almoço + passagem)</p>
+              </div>
+              <div className="mb-2 rounded-lg bg-blue-50 p-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-sm font-medium text-blue-800">Fim do mês</span>
+                  <span className="text-lg font-bold tabular-nums text-blue-900">{formatCurrency(fechDiarista)}</span>
+                </div>
+                <p className="text-xs text-blue-700/80">{dias - dias1} diária(s) depois do dia {corte} + horas extras + adicional − desconto</p>
+              </div>
+            </>)}
             <div className="mb-4 flex items-center justify-between rounded-lg bg-brand-600 p-3 text-white">
-              <span className="text-sm font-medium">Total a pagar · {dias} diária(s)</span>
+              <span className="text-sm font-medium">Total do mês · {dias} diária(s)</span>
               <span className="text-xl font-bold tabular-nums">{formatCurrency(totalDiarista)}</span>
             </div>
             <div className="flex flex-col gap-2">
               <button className="btn-ghost" onClick={salvar} disabled={salvando || carregando || !colaboradorId}>
                 {salvando ? "Salvando…" : "💾 Salvar na folha"}
               </button>
-              <button className="btn-primary" onClick={() => gerarTitulos("fechamento")} disabled={gerando || carregando || !colaboradorId}>
-                {gerando ? "Gerando…" : `➡️ Gerar conta a pagar${tituloFechId ? " ✓" : ""}`}
-              </button>
-              {tituloFechId && <p className="text-center text-xs text-green-600">✓ conta das diárias já gerada neste mês</p>}
+              {dividir ? (<>
+                <button className="btn-primary" onClick={() => gerarTitulos("ambos")} disabled={gerando || carregando || !colaboradorId}>
+                  {gerando ? "Gerando…" : "➡️ Gerar 2 contas a pagar"}
+                </button>
+                <div className="grid grid-cols-2 gap-2">
+                  <button className="btn-ghost text-sm" onClick={() => gerarTitulos("adiantamento")} disabled={gerando || carregando || !colaboradorId}>
+                    📅 Só dia 15{tituloAdiantId ? " ✓" : ""}
+                  </button>
+                  <button className="btn-ghost text-sm" onClick={() => gerarTitulos("fechamento")} disabled={gerando || carregando || !colaboradorId}>
+                    📅 Só fim do mês{tituloFechId ? " ✓" : ""}
+                  </button>
+                </div>
+              </>) : (
+                <button className="btn-primary" onClick={() => gerarTitulos("fechamento")} disabled={gerando || carregando || !colaboradorId}>
+                  {gerando ? "Gerando…" : `➡️ Gerar conta a pagar${tituloFechId ? " ✓" : ""}`}
+                </button>
+              )}
+              {(tituloAdiantId || tituloFechId) && <p className="text-center text-xs text-green-600">✓ {tituloAdiantId && tituloFechId ? "dia 15 e fim do mês já gerados" : tituloAdiantId ? "dia 15 já gerado" : "conta do fim do mês já gerada"}</p>}
               {colaboradorId && (
                 <a href={`/rh/demonstrativo?colab=${colaboradorId}&mes=${mes}&ano=${ano}`}
                   className="text-center text-sm text-brand-600 hover:underline">📄 Ver demonstrativo</a>

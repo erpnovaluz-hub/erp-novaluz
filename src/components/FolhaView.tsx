@@ -23,6 +23,7 @@ type Linha = {
   adicional: number;
   abono_familia: number;
   diaria_extras: number;              // diarista: almoço + passagem do mês (só leitura aqui)
+  adiant_fixo: number | null;         // diarista: valor do dia 15 gravado pela calculadora
   salario_liquido: string;
   horas_extras: string;
   descontos: string;
@@ -106,6 +107,7 @@ export default function FolhaView() {
         bonificacao: Number(l?.bonificacao ?? 0),
         adicional: Number(l?.adicional ?? 0),
         abono_familia: Number(l?.abono_familia ?? 0),
+        adiant_fixo: l?.diarista ? Number(l.adiantamento_valor ?? 0) : null,
         diaria_extras: l?.diarista ? Number(l.dias_trabalhados ?? 0) * (Number(l.almoco_dia ?? 0) + Number(l.passagem_dia ?? 0)) : 0,
         salario_liquido: l ? String(l.salario_liquido ?? "") : "",
         horas_extras: l ? String(l.horas_extras ?? "") : "",
@@ -250,7 +252,7 @@ export default function FolhaView() {
         if (!l.lancamento_id) continue;
         const custo = Math.round(custoLinha(l) * 100) / 100;
         if (custo <= 0) continue;
-        const adiant = Math.round(num(l.salario_liquido) * (l.pct_adiantamento || 0)) / 100;
+        const adiant = l.adiant_fixo != null ? l.adiant_fixo : Math.round(num(l.salario_liquido) * (l.pct_adiantamento || 0)) / 100;
         const fech = Math.round((custo - adiant) * 100) / 100;
         l.titulo_adiantamento_id = await upsert(l.titulo_adiantamento_id, "titulo_adiantamento_id", `Adiantamento ${rotulo} — ${l.nome}`, adiant, vencAdiant, l.lancamento_id, l.colaborador_id);
         l.titulo_fechamento_id = await upsert(l.titulo_fechamento_id, "titulo_fechamento_id", `Folha (fechamento) ${rotulo} — ${l.nome}`, fech, vencFech, l.lancamento_id, l.colaborador_id);

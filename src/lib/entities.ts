@@ -82,6 +82,7 @@ export const GROUPS: GroupDef[] = [
   ] },
   { key: "rh", label: "RH / Folha", icon: "🧑‍💼", extras: [
     { href: "/rh/calculadora", label: "Calculadora da folha", icon: "🧮" },
+    { href: "/rh/horas-extras", label: "Horas extras (apontar/aprovar)", icon: "⏰" },
     { href: "/rh/demonstrativo", label: "Demonstrativo (contracheque)", icon: "📄" },
     { href: "/rh/folha", label: "Folha do mês", icon: "🧾" },
     { href: "/rh/relatorio", label: "Relatório da folha", icon: "📊" },

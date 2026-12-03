@@ -81,6 +81,7 @@ export default function DemonstrativoFolha() {
         { label: `Diárias (${dias} × ${formatCurrency(Number(l.valor_diaria ?? 0))})`, valor: Number(l.salario_liquido) },
         { label: `Almoço (${dias} dia(s))`, valor: almoco },
         { label: `Passagem (${dias} dia(s))`, valor: passagem },
+        { label: `Horas extras (${Number(l.he_util_horas) || 0}h útil · ${Number(l.he_domingo_horas) || 0}h dom/fer)`, valor: Number(l.horas_extras ?? 0) },
         { label: "Adicional", valor: Number(l.adicional) },
       ].filter((i) => i.valor !== 0);
       const desc: Item[] = [{ label: "Desconto", valor: Number(l.desc_valor) }].filter((i) => i.valor !== 0);
@@ -88,7 +89,7 @@ export default function DemonstrativoFolha() {
       const c2 = calcularFolha({
         salario: 0, pctAdiantamento: 0, heUtilHoras: 0, heDomingoHoras: 0, faltas: 0, descHoras: 0,
         descValor: Number(l.desc_valor), bonificacao: 0, adicional: Number(l.adicional), abonoFamilia: 0,
-        beneficios: Number(l.salario_liquido) + almoco + passagem, dsrDias: 0,
+        beneficios: Number(l.salario_liquido) + almoco + passagem + Number(l.horas_extras ?? 0), dsrDias: 0,
       });
       setLanc(l); setCalc(c2); setProventos(prov); setDescontos(desc); setCarregando(false);
       return;
@@ -197,12 +198,23 @@ export default function DemonstrativoFolha() {
             <span className="text-xl font-bold tabular-nums">{formatCurrency(calc.totalMes)}</span>
           </div>
 
-          {lanc.diarista ? (
+          {lanc.diarista ? (lanc.dividir_quinzena ? (
+            <div className="mt-4 grid grid-cols-2 gap-3">
+              <div className="rounded-lg bg-amber-50 p-3">
+                <p className="text-xs text-amber-700">Dia 15 · diárias até o dia {lanc.dia_corte ?? 15}</p>
+                <p className="text-lg font-bold tabular-nums text-amber-900">{formatCurrency(Number(lanc.adiantamento_valor ?? 0))}</p>
+              </div>
+              <div className="rounded-lg bg-blue-50 p-3">
+                <p className="text-xs text-blue-700">Fim do mês · vence {ultimoDiaMes(competencia).slice(8)}/{mes}/{ano.slice(2)}</p>
+                <p className="text-lg font-bold tabular-nums text-blue-900">{formatCurrency(Math.round((calc.totalMes - Number(lanc.adiantamento_valor ?? 0)) * 100) / 100)}</p>
+              </div>
+            </div>
+          ) : (
             <div className="mt-4 rounded-lg bg-blue-50 p-3">
               <p className="text-xs text-blue-700">Diarista · {Number(lanc.dias_trabalhados ?? 0)} diária(s) · vence {ultimoDiaMes(competencia).slice(8)}/{mes}/{ano.slice(2)}</p>
               <p className="text-lg font-bold tabular-nums text-blue-900">{formatCurrency(calc.totalMes)}</p>
             </div>
-          ) : (<>
+          )) : (<>
           {/* forma de pagamento */}
           <div className="mt-4 grid grid-cols-2 gap-3">
             <div className="rounded-lg bg-amber-50 p-3">
