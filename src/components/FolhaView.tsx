@@ -22,6 +22,7 @@ type Linha = {
   bonificacao: number;
   adicional: number;
   abono_familia: number;
+  diaria_extras: number;              // diarista: almoço + passagem do mês (só leitura aqui)
   salario_liquido: string;
   horas_extras: string;
   descontos: string;
@@ -105,6 +106,7 @@ export default function FolhaView() {
         bonificacao: Number(l?.bonificacao ?? 0),
         adicional: Number(l?.adicional ?? 0),
         abono_familia: Number(l?.abono_familia ?? 0),
+        diaria_extras: l?.diarista ? Number(l.dias_trabalhados ?? 0) * (Number(l.almoco_dia ?? 0) + Number(l.passagem_dia ?? 0)) : 0,
         salario_liquido: l ? String(l.salario_liquido ?? "") : "",
         horas_extras: l ? String(l.horas_extras ?? "") : "",
         descontos: l ? String(l.descontos ?? "") : "",
@@ -125,7 +127,7 @@ export default function FolhaView() {
 
   const custoLinha = (l: Linha) =>
     num(l.salario_liquido) + num(l.horas_extras) +
-    l.bonificacao + l.adicional + l.abono_familia +
+    l.bonificacao + l.adicional + l.abono_familia + l.diaria_extras +
     tipos.reduce((s, t) => s + num(l.beneficios[t.id]), 0) - num(l.descontos);
 
   const temDados = (l: Linha) =>

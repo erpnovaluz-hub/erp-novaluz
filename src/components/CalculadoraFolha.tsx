@@ -5,7 +5,7 @@ import { createClient } from "@/lib/supabase/client";
 import { formatCurrency } from "@/lib/format";
 import { calcularFolha, ultimoDiaMes, pontoPadrao, contarPonto, contarDsrPerdidos, type Ponto, type PontoStatus } from "@/lib/folha";
 
-type Colab = { id: string; nome: string; cargo: string | null; salario_base: number | null };
+type Colab = { id: string; nome: string; cargo: string | null; salario_base: number | null; tipo_contrato: string | null; valor_diaria: number | null };
 type Tipo = { id: string; nome: string; modo: "diario" | "fixo" };
 
 const MESES = ["Jan","Fev","Mar","Abr","Mai","Jun","Jul","Ago","Set","Out","Nov","Dez"];
@@ -50,6 +50,11 @@ export default function CalculadoraFolha() {
   const [adicionalDia15, setAdicionalDia15] = useState("");
   const [abono, setAbono] = useState("");
   const [observacao, setObservacao] = useState("");
+  // diarista: calendário marca os dias de diária; total = dias × (diária + almoço + passagem) + adicional − desconto
+  const [diarista, setDiarista] = useState(false);
+  const [valorDiaria, setValorDiaria] = useState("");
+  const [almocoDia, setAlmocoDia] = useState("");
+  const [passagemDia, setPassagemDia] = useState("");
 
   // ids do lançamento carregado
   const [lancId, setLancId] = useState<string | null>(null);
@@ -69,7 +74,7 @@ export default function CalculadoraFolha() {
   useEffect(() => {
     (async () => {
       const [c, t] = await Promise.all([
-        supabase.from("colaboradores").select("id, nome, cargo, salario_base, ativo").order("nome").range(0, 4999),
+        supabase.from("colaboradores").select("id, nome, cargo, salario_base, tipo_contrato, valor_diaria, ativo").order("nome").range(0, 4999),
         supabase.from("folha_tipos_beneficio").select("id, nome, modo").eq("ativo", true).order("ordem").range(0, 999),
       ]);
       // ativos + o desligado aberto pelo 🧮 da Folha do mês (para corrigir o lançamento dele)
@@ -101,6 +106,19 @@ export default function CalculadoraFolha() {
     }
 
     const c = colabs.find((x) => x.id === colaboradorId);
+    const ehDiarista = l ? !!l.diarista : c?.tipo_contrato === "diarista";
+    // diarista sem lançamento no mês: repete almoço/passagem do último mês lançado
+    let anterior: any = null;
+    if (ehDiarista && !l) {
+      const { data: ant } = await supabase.from("folha_lancamentos").select("almoco_dia, passagem_dia, valor_diaria")
+        .eq("colaborador_id", colaboradorId).eq("diarista", true).lt("competencia", competencia)
+        .order("competencia", { ascending: false }).limit(1);
+      anterior = ant && ant[0];
+    }
+    setDiarista(ehDiarista);
+    setValorDiaria(l?.diarista ? String(l.valor_diaria ?? "") : String(c?.valor_diaria ?? anterior?.valor_diaria ?? ""));
+    setAlmocoDia(l?.diarista ? String(l.almoco_dia ?? "") : anterior ? String(anterior.almoco_dia ?? "") : "");
+    setPassagemDia(l?.diarista ? String(l.passagem_dia ?? "") : anterior ? String(anterior.passagem_dia ?? "") : "");
     setLancId(l?.id ?? null);
     setTituloAdiantId(l?.titulo_adiantamento_id ?? null);
     setTituloFechId(l?.titulo_fechamento_id ?? null);
@@ -109,7 +127,7 @@ export default function CalculadoraFolha() {
     setHeUtil(l ? String(l.he_util_horas ?? "") : "");
     setHeUtilPct(l ? String(l.he_util_pct ?? "63") : "63");
     setHeDomingo(l ? String(l.he_domingo_horas ?? "") : "");
-    setPonto(l && l.ponto && Object.keys(l.ponto).length ? (l.ponto as Ponto) : pontoPadrao(competencia));
+    setPonto(l && l.ponto && Object.keys(l.ponto).length ? (l.ponto as Ponto) : ehDiarista ? {} : pontoPadrao(competencia));
     setDescHoras(l ? String(l.desc_horas ?? "") : "");
     setDescValor(l ? String(l.desc_valor ?? "") : "");
     setBonificacao(l ? String(l.bonificacao ?? "") : "");
@@ -136,13 +154,39 @@ export default function CalculadoraFolha() {
     beneficios: totalBeneficios,
     dsrDias,
   });
+  // diarista
+  const dias = cnt.presentes;
+  const dia = {
+    diarias: Math.round(dias * num(valorDiaria) * 100) / 100,
+    almoco: Math.round(dias * num(almocoDia) * 100) / 100,
+    passagem: Math.round(dias * num(passagemDia) * 100) / 100,
+  };
+  const totalDiarista = Math.round((dia.diarias + dia.almoco + dia.passagem + num(adicional) - num(descValor)) * 100) / 100;
 
   async function salvar(): Promise<boolean> {
     if (!colaboradorId) { setErro("Escolha um colaborador."); return false; }
     setSalvando(true); setErro(null); setMsg(null);
     try {
-      const dados = {
+      const dados: Record<string, unknown> = diarista ? {
         colaborador_id: colaboradorId,
+        competencia,
+        diarista: true,
+        valor_diaria: num(valorDiaria),
+        almoco_dia: num(almocoDia),
+        passagem_dia: num(passagemDia),
+        dias_trabalhados: dias,
+        ponto,
+        salario_liquido: dia.diarias,     // dias × diária (entra como "salário" nos relatórios)
+        pct_adiantamento: 0,              // diarista não tem adiantamento do dia 15
+        he_util_horas: 0, he_domingo_horas: 0, faltas: 0, feriados: 0, desc_horas: 0,
+        desc_valor: num(descValor),
+        bonificacao: 0, adicional: num(adicional), adicional_dia15: 0, abono_familia: 0,
+        horas_extras: 0,
+        descontos: num(descValor),
+        observacao: observacao || null,
+      } : {
+        colaborador_id: colaboradorId,
+        diarista: false,
         competencia,
         salario_liquido: num(salario),
         pct_adiantamento: num(pct),
@@ -172,7 +216,7 @@ export default function CalculadoraFolha() {
         id = data.id; setLancId(id);
       }
       await supabase.from("folha_lancamento_beneficios").delete().eq("lancamento_id", id);
-      const bens = tipos.filter((t) => num(beneficios[t.id]) !== 0)
+      const bens = diarista ? [] : tipos.filter((t) => num(beneficios[t.id]) !== 0)
         .map((t) => ({ lancamento_id: id, tipo_beneficio_id: t.id, valor_base: num(beneficios[t.id]), valor: beneficioTotal(t) }));
       if (bens.length) {
         const { error } = await supabase.from("folha_lancamento_beneficios").insert(bens);
@@ -194,8 +238,10 @@ export default function CalculadoraFolha() {
   }
 
   async function gerarTitulos(quais: "ambos" | "adiantamento" | "fechamento" = "ambos") {
+    if (diarista) quais = "fechamento";
     const descConfirma =
-      quais === "adiantamento" ? "a conta do Adiantamento (vence dia 15)"
+      diarista ? `a conta das diárias (${dias} dia(s) · ${formatCurrency(totalDiarista)}, vence no último dia do mês)`
+      : quais === "adiantamento" ? "a conta do Adiantamento (vence dia 15)"
       : quais === "fechamento" ? "a conta do Fechamento (vence no último dia do mês)"
       : "as 2 contas a pagar:\n• Adiantamento (vence dia 15)\n• Fechamento (vence no último dia do mês)";
     if (!confirm(`Gerar/atualizar ${descConfirma}\nColaborador: ${colab?.nome} — ${MESES[+mes - 1]}/${ano}?`)) return;
@@ -224,14 +270,15 @@ export default function CalculadoraFolha() {
           atualId: tituloFechId,
           setId: setTituloFechId,
           campoLanc: "titulo_fechamento_id",
-          descricao: `Folha (fechamento) ${rotulo} — ${colab?.nome}`,
-          valor: calc.fechamento,
+          descricao: diarista ? `Diárias ${rotulo} — ${colab?.nome}` : `Folha (fechamento) ${rotulo} — ${colab?.nome}`,
+          valor: diarista ? totalDiarista : calc.fechamento,
           vencimento: vencFech,
           catId,
         });
       }
       const oquefoi =
-        quais === "adiantamento" ? "Conta gerada: adiantamento (dia 15)."
+        diarista ? "Conta das diárias gerada (último dia do mês)."
+        : quais === "adiantamento" ? "Conta gerada: adiantamento (dia 15)."
         : quais === "fechamento" ? "Conta gerada: fechamento (último dia)."
         : "Contas a pagar geradas: adiantamento (dia 15) e fechamento (último dia).";
       setMsg(`${oquefoi} Veja em Financeiro › Contas a Pagar.`);
@@ -286,6 +333,26 @@ export default function CalculadoraFolha() {
       <div className="grid gap-4 lg:grid-cols-5">
         {/* ENTRADAS */}
         <div className="card space-y-4 p-4 lg:col-span-3">
+          {diarista ? (<>
+          <p className="rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-800">
+            👷 <b>Diarista</b> — marque no calendário os dias em que ele fez diária. Sem adiantamento do dia 15: uma conta só no fim do mês.
+          </p>
+          <Secao titulo="Diária">
+            <Campo label="Valor da diária (R$)"><Inp valor={valorDiaria} onChange={setValorDiaria} /></Campo>
+            <Campo label="Almoço" dica="R$/dia"><Inp valor={almocoDia} onChange={setAlmocoDia} /></Campo>
+            <Campo label="Passagem" dica="R$/dia"><Inp valor={passagemDia} onChange={setPassagemDia} /></Campo>
+          </Secao>
+
+          <div>
+            <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-gray-400">Diárias do mês</h3>
+            <CalendarioPonto competencia={competencia} ponto={ponto} setPonto={setPonto} contagem={cnt} diarista />
+          </div>
+
+          <Secao titulo="Adicional / desconto">
+            <Campo label="Adicional (R$)"><Inp valor={adicional} onChange={setAdicional} /></Campo>
+            <Campo label="Desconto (R$)"><Inp valor={descValor} onChange={setDescValor} /></Campo>
+          </Secao>
+          </>) : (<>
           <Secao titulo="Salário e adiantamento">
             <Campo label="Salário base (R$)"><Inp valor={salario} onChange={setSalario} /></Campo>
             <Campo label="Adiantamento (%)" dica="dia 15"><Inp valor={pct} onChange={setPct} /></Campo>
@@ -332,6 +399,7 @@ export default function CalculadoraFolha() {
             <Campo label="Horas descontadas"><Inp valor={descHoras} onChange={setDescHoras} /></Campo>
             <Campo label="Outros descontos (R$)"><Inp valor={descValor} onChange={setDescValor} /></Campo>
           </Secao>
+          </>)}
 
           <div>
             <label className="mb-1 block text-xs text-gray-500">Observação</label>
@@ -343,8 +411,33 @@ export default function CalculadoraFolha() {
         <div className="lg:col-span-2">
           <div className="card sticky top-4 p-4">
             <p className="text-xs uppercase tracking-wide text-gray-400">{colab?.nome ?? "—"}{colab?.cargo ? ` · ${colab.cargo}` : ""}</p>
-            <p className="mb-3 text-sm text-gray-500">Competência {MESES[+mes - 1]}/{ano}</p>
+            <p className="mb-3 text-sm text-gray-500">Competência {MESES[+mes - 1]}/{ano}{diarista ? " · diarista" : ""}</p>
 
+            {diarista ? (<>
+            <Linha label={`Diárias (${dias} × ${formatCurrency(num(valorDiaria))})`} valor={dia.diarias} />
+            <Linha label={`Almoço (${dias} × ${formatCurrency(num(almocoDia))})`} valor={dia.almoco} />
+            <Linha label={`Passagem (${dias} × ${formatCurrency(num(passagemDia))})`} valor={dia.passagem} />
+            <Linha label="Adicional" valor={num(adicional)} />
+            <Linha label="Desconto" valor={-num(descValor)} negativo />
+            <div className="my-2 border-t border-gray-100" />
+            <div className="mb-4 flex items-center justify-between rounded-lg bg-brand-600 p-3 text-white">
+              <span className="text-sm font-medium">Total a pagar · {dias} diária(s)</span>
+              <span className="text-xl font-bold tabular-nums">{formatCurrency(totalDiarista)}</span>
+            </div>
+            <div className="flex flex-col gap-2">
+              <button className="btn-ghost" onClick={salvar} disabled={salvando || carregando || !colaboradorId}>
+                {salvando ? "Salvando…" : "💾 Salvar na folha"}
+              </button>
+              <button className="btn-primary" onClick={() => gerarTitulos("fechamento")} disabled={gerando || carregando || !colaboradorId}>
+                {gerando ? "Gerando…" : `➡️ Gerar conta a pagar${tituloFechId ? " ✓" : ""}`}
+              </button>
+              {tituloFechId && <p className="text-center text-xs text-green-600">✓ conta das diárias já gerada neste mês</p>}
+              {colaboradorId && (
+                <a href={`/rh/demonstrativo?colab=${colaboradorId}&mes=${mes}&ano=${ano}`}
+                  className="text-center text-sm text-brand-600 hover:underline">📄 Ver demonstrativo</a>
+              )}
+            </div>
+            </>) : (<>
             <Linha label="Valor da hora" valor={calc.valorHora} sub="salário ÷ 220" />
             <Linha label={`Extra dia útil (${heUtilPct}%)`} valor={calc.extraUtil} />
             <Linha label="Extra domingo (100%)" valor={calc.extraDomingo} />
@@ -414,6 +507,7 @@ export default function CalculadoraFolha() {
                   className="text-center text-sm text-brand-600 hover:underline">📄 Ver demonstrativo (contracheque)</a>
               )}
             </div>
+            </>)}
           </div>
         </div>
       </div>
@@ -465,18 +559,27 @@ const ESTILO_PONTO: Record<PontoStatus, string> = {
 const ROTULO_PONTO: Record<PontoStatus, string> = { presente: "", falta: "Falta", atestado: "Atest.", feriado: "Fer.", folga: "Folga" };
 
 function CalendarioPonto({
-  competencia, ponto, setPonto, contagem,
+  competencia, ponto, setPonto, contagem, diarista = false,
 }: {
-  competencia: string; ponto: Ponto; setPonto: (p: Ponto) => void;
+  competencia: string; ponto: Ponto; setPonto: (p: Ponto) => void; diarista?: boolean;
   contagem: { presentes: number; faltas: number; atestados: number; feriados: number; folgas: number };
 }) {
   const [y, m] = competencia.split("-").map(Number);
   const diasMes = new Date(y, m, 0).getDate();
   const offset = new Date(y, m - 1, 1).getDay();
   const chave = (d: number) => `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
-  const status = (d: number): PontoStatus => ponto[chave(d)] ?? (new Date(y, m - 1, d).getDay() === 0 ? "folga" : "presente");
+  const status = (d: number): PontoStatus => diarista
+    ? (ponto[chave(d)] === "presente" ? "presente" : "folga")
+    : ponto[chave(d)] ?? (new Date(y, m - 1, d).getDay() === 0 ? "folga" : "presente");
 
   const ciclar = (d: number) => {
+    if (diarista) { // diarista: só liga/desliga a diária (domingo também pode)
+      const k = chave(d);
+      const novo = { ...ponto };
+      if (novo[k] === "presente") delete novo[k]; else novo[k] = "presente";
+      setPonto(novo);
+      return;
+    }
     if (new Date(y, m - 1, d).getDay() === 0) return; // domingo é folga fixa
     const k = chave(d);
     const prox = ORDEM_PONTO[(ORDEM_PONTO.indexOf(status(d)) + 1) % ORDEM_PONTO.length];
@@ -490,17 +593,29 @@ function CalendarioPonto({
         {Array.from({ length: offset }).map((_, i) => <div key={`x${i}`} />)}
         {Array.from({ length: diasMes }, (_, i) => i + 1).map((d) => {
           const s = status(d);
-          const domingo = new Date(y, m - 1, d).getDay() === 0;
+          const domingo = !diarista && new Date(y, m - 1, d).getDay() === 0;
           return (
             <button key={d} type="button" onClick={() => ciclar(d)} disabled={domingo}
-              title={domingo ? "Domingo (folga)" : "Clique para alternar"}
-              className={`flex h-11 flex-col items-center justify-center rounded-md border text-xs ${ESTILO_PONTO[s]} ${domingo ? "cursor-default opacity-70" : "hover:ring-2 hover:ring-brand-300"}`}>
+              title={domingo ? "Domingo (folga)" : diarista ? "Clique para marcar/desmarcar a diária" : "Clique para alternar"}
+              className={`flex h-11 flex-col items-center justify-center rounded-md border text-xs ${diarista ? (s === "presente" ? "border-green-400 bg-green-100 text-green-800" : "border-gray-200 bg-white text-gray-400") : ESTILO_PONTO[s]} ${domingo ? "cursor-default opacity-70" : "hover:ring-2 hover:ring-brand-300"}`}>
               <span className="font-semibold leading-none">{d}</span>
-              <span className="mt-0.5 text-[9px] leading-none">{ROTULO_PONTO[s]}</span>
+              <span className="mt-0.5 text-[9px] leading-none">{diarista ? (s === "presente" ? "✓ Diária" : "") : ROTULO_PONTO[s]}</span>
             </button>
           );
         })}
       </div>
+      {diarista ? (<>
+      <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-gray-600">
+        <Leg cor="bg-green-200" t={`Diárias ${contagem.presentes}`} />
+        <button type="button" className="text-brand-600 hover:underline" onClick={() => {
+          const p: Ponto = {};
+          for (let d = 1; d <= diasMes; d++) { const w = new Date(y, m - 1, d).getDay(); if (w >= 1 && w <= 5) p[chave(d)] = "presente"; }
+          setPonto(p);
+        }}>marcar seg–sex</button>
+        <button type="button" className="text-gray-500 hover:underline" onClick={() => setPonto({})}>limpar</button>
+      </div>
+      <p className="mt-1 text-[11px] text-gray-400">Clique num dia para marcar ou desmarcar a diária. Vale qualquer dia, inclusive sábado e domingo.</p>
+      </>) : (<>
       <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-gray-600">
         <Leg cor="bg-green-100" t={`Presentes ${contagem.presentes}`} />
         <Leg cor="bg-red-200" t={`Faltas ${contagem.faltas}`} />
@@ -511,6 +626,7 @@ function CalendarioPonto({
       <p className="mt-1 text-[11px] text-gray-400">
         Clique num dia para alternar: Presente → Falta → Atestado → Feriado → Folga. Domingo é folga fixa. Atestado não desconta.
       </p>
+      </>)}
     </div>
   );
 }
