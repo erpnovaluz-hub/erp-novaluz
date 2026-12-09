@@ -40,6 +40,9 @@ export default function SimuladorCaixa() {
   const [salvando, setSalvando] = useState(false);
   const [cenariosOff, setCenariosOff] = useState(false);
   const [aviso, setAviso] = useState<string | null>(null);
+  const [titulosLotes, setTitulosLotes] = useState<Record<string, Row>>({});
+  const [filtroLotes, setFiltroLotes] = useState<"todos" | "andamento" | "quitados">("todos");
+  const [detalhe, setDetalhe] = useState<Row | null>(null);
 
   const carregar = useCallback(async () => {
     setCarregando(true); setErro(null);
@@ -148,6 +151,16 @@ export default function SimuladorCaixa() {
     const { data, error } = await supabase.from("simulacoes_caixa").select("*").order("criado_em", { ascending: false });
     if (error) { setCenariosOff(true); return; }
     setCenariosOff(false); setCenarios(data ?? []);
+    // situação atual de TODOS os títulos dos lotes (inclusive já pagos/cancelados)
+    const ids = Array.from(new Set((data ?? []).flatMap((c: Row) => (c.titulo_ids ?? []) as string[])));
+    const mapa: Record<string, Row> = {};
+    for (let i = 0; i < ids.length; i += 150) {
+      const { data: ts } = await supabase.from("titulos_financeiros")
+        .select("id, tipo, descricao, valor, vencimento, status, data_pagamento, cliente_id, fornecedor_id")
+        .in("id", ids.slice(i, i + 150));
+      for (const t of (ts as Row[]) ?? []) mapa[t.id] = t;
+    }
+    setTitulosLotes(mapa);
   }, [supabase]);
   useEffect(() => { carregarCenarios(); }, [carregarCenarios]);
 
@@ -156,24 +169,81 @@ export default function SimuladorCaixa() {
     if (!nome) { setAviso("Dê um nome ao cenário antes de salvar."); return; }
     if (sel.size === 0) { setAviso("Marque ao menos um título para salvar o cenário."); return; }
     setSalvando(true); setAviso(null);
-    const { error } = await supabase.from("simulacoes_caixa").insert({
+    const base = {
       nome, usar_saldo: usarSaldo, filtro_de: de || null, filtro_ate: ate || null,
       titulo_ids: Array.from(sel),
-    });
+    };
+    // "foto" dos títulos no momento do salvamento → histórico consultável depois do pagamento
+    const itens = rows.filter((r) => sel.has(r.id)).map((r) => ({
+      id: r.id, tipo: r.tipo, descricao: r.descricao, parte: parte(r) || null,
+      vencimento: r.vencimento ?? null, valor: Number(r.valor || 0),
+    }));
+    let { error } = await supabase.from("simulacoes_caixa").insert({ ...base, itens, saldo_inicial: saldoInicial });
+    // migration 0081 ainda não rodada → salva sem a foto
+    if (error && /itens|saldo_inicial/.test(error.message)) ({ error } = await supabase.from("simulacoes_caixa").insert(base));
     setSalvando(false);
     if (error) { setErro(error.message); return; }
     setNomeCenario(""); setAviso(`Cenário "${nome}" salvo.`); carregarCenarios();
+  };
+
+  // itens de um lote com a situação atual de cada título (foto como reserva se o título sumiu)
+  const itensDoLote = useCallback((c: Row) => {
+    const foto: Record<string, Row> = Object.fromEntries(((c.itens ?? []) as Row[]).map((i) => [i.id, i]));
+    return ((c.titulo_ids ?? []) as string[]).map((id) => {
+      const t = titulosLotes[id];
+      const f = foto[id];
+      if (!t) return { id, tipo: f?.tipo ?? "pagar", descricao: f?.descricao ?? "(título excluído)", parte: f?.parte ?? "", vencimento: f?.vencimento ?? null, valor: Number(f?.valor ?? 0), status: "excluido", data_pagamento: null };
+      return {
+        id, tipo: t.tipo, descricao: t.descricao,
+        parte: (t.tipo === "receber" ? clientes[t.cliente_id] : fornecedores[t.fornecedor_id]) ?? f?.parte ?? "",
+        vencimento: t.vencimento, valor: Number(t.valor || 0), status: t.status as string, data_pagamento: t.data_pagamento,
+      };
+    });
+  }, [titulosLotes, clientes, fornecedores]);
+
+  const situacaoLote = (c: Row) => {
+    const itens = itensDoLote(c);
+    const pagos = itens.filter((i) => i.status === "pago").length;
+    const abertos = itens.filter((i) => i.status === "aberto").length;
+    return { total: itens.length, pagos, abertos, quitado: itens.length > 0 && abertos === 0 };
   };
 
   const aplicarCenario = (c: Row) => {
     setUsarSaldo(!!c.usar_saldo);
     setDe(c.filtro_de ?? ""); setAte(c.filtro_ate ?? "");
     setSel(new Set((c.titulo_ids ?? []) as string[]));
-    setAviso(`Cenário "${c.nome}" carregado.`);
+    const s = situacaoLote(c);
+    setAviso(s.abertos < s.total
+      ? `Cenário "${c.nome}" carregado: ${s.abertos} em aberto marcado(s); ${s.total - s.abertos} já baixado(s) — veja em 📋 Detalhes.`
+      : `Cenário "${c.nome}" carregado.`);
+  };
+
+  const imprimirHistorico = (c: Row) => {
+    const itens = itensDoLote(c);
+    const tot = (f: (i: any) => boolean) => itens.filter(f).reduce((s, i) => s + i.valor, 0);
+    const rotulo: Record<string, string> = { pago: "Pago", aberto: "Em aberto", cancelado: "Cancelado", excluido: "Excluído" };
+    const linhas = itens.map((i) => `<tr><td>${esc(i.descricao)}</td><td>${esc(i.parte || "—")}</td><td>${i.tipo === "receber" ? "Receber" : "Pagar"}</td><td>${formatDate(i.vencimento)}</td><td>${rotulo[i.status] ?? i.status}${i.data_pagamento ? ` em ${formatDate(i.data_pagamento)}` : ""}</td><td class="r">${formatCurrency(i.valor)}</td></tr>`).join("");
+    const html = `<!doctype html><html lang="pt-br"><head><meta charset="utf-8"><title>${esc(c.nome)}</title>
+      <style>body{font-family:Arial,Helvetica,sans-serif;color:#111;margin:24px;font-size:13px} h1{font-size:18px;margin:0 0 2px} .sub{color:#666;font-size:11px;margin:0 0 16px}
+      table{width:100%;border-collapse:collapse} th,td{text-align:left;padding:4px 6px;border-bottom:1px solid #ddd} th{font-size:10px;text-transform:uppercase;color:#666;border-bottom:2px solid #999}
+      .r{text-align:right;white-space:nowrap} .res td{border:none;padding:2px 6px} @media print{body{margin:0}}</style></head><body>
+      <h1>${esc(c.nome)}</h1>
+      <p class="sub">Lote salvo em ${new Date(c.criado_em).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" })} · conferência emitida em ${new Date().toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" })}</p>
+      <table><thead><tr><th>Descrição</th><th>Fornecedor / Cliente</th><th>Tipo</th><th>Vencimento</th><th>Situação</th><th class="r">Valor</th></tr></thead><tbody>${linhas}</tbody></table>
+      <table class="res" style="width:300px;margin-top:12px">
+        <tr><td>Pagar — pago</td><td class="r">${formatCurrency(tot((i) => i.tipo === "pagar" && i.status === "pago"))}</td></tr>
+        <tr><td>Pagar — em aberto</td><td class="r">${formatCurrency(tot((i) => i.tipo === "pagar" && i.status === "aberto"))}</td></tr>
+        <tr><td>Receber — recebido</td><td class="r">${formatCurrency(tot((i) => i.tipo === "receber" && i.status === "pago"))}</td></tr>
+        <tr><td>Receber — em aberto</td><td class="r">${formatCurrency(tot((i) => i.tipo === "receber" && i.status === "aberto"))}</td></tr>
+      </table>
+      <script>window.onload=function(){window.print();}</script></body></html>`;
+    const w = window.open("", "_blank", "width=900,height=700");
+    if (!w) { setAviso("Libere pop-ups deste site para imprimir."); return; }
+    w.document.open(); w.document.write(html); w.document.close();
   };
 
   const excluirCenario = async (c: Row) => {
-    if (!confirm(`Excluir o cenário "${c.nome}"?`)) return;
+    if (!confirm(`Excluir o cenário "${c.nome}"? O histórico deste lote será perdido.`)) return;
     const { error } = await supabase.from("simulacoes_caixa").delete().eq("id", c.id);
     if (error) { setErro(error.message); return; }
     carregarCenarios();
@@ -335,24 +405,108 @@ export default function SimuladorCaixa() {
                 {salvando ? "Salvando…" : "💾 Salvar"}
               </button>
             </div>
+            {cenarios.length > 0 && (
+              <div className="mb-1 flex gap-1 text-xs">
+                {([["todos", "Todos"], ["andamento", "Em andamento"], ["quitados", "Quitados"]] as const).map(([k, l]) => (
+                  <button key={k} onClick={() => setFiltroLotes(k)}
+                    className={`rounded-full px-2.5 py-0.5 ${filtroLotes === k ? "bg-brand-50 text-brand-700 ring-1 ring-brand-200" : "text-gray-500 hover:bg-gray-100"}`}>{l}</button>
+                ))}
+              </div>
+            )}
             {cenarios.length === 0 ? (
               <p className="text-xs text-gray-400">Nenhum cenário salvo ainda.</p>
             ) : (
-              <ul className="max-h-32 space-y-1 overflow-y-auto">
-                {cenarios.map((c) => (
-                  <li key={c.id} className="flex items-center justify-between gap-2 rounded px-2 py-1 text-sm hover:bg-gray-50">
-                    <button onClick={() => aplicarCenario(c)} className="min-w-0 flex-1 truncate text-left text-gray-700 hover:text-brand-700" title="Carregar cenário">
-                      {c.nome}
-                      <span className="ml-2 text-xs text-gray-400">{(c.titulo_ids ?? []).length} título(s)</span>
-                    </button>
-                    <button onClick={() => excluirCenario(c)} className="text-xs text-gray-300 hover:text-red-600" title="Excluir">🗑</button>
-                  </li>
-                ))}
+              <ul className="max-h-48 space-y-1 overflow-y-auto">
+                {cenarios
+                  .filter((c) => {
+                    if (filtroLotes === "todos") return true;
+                    const q = situacaoLote(c).quitado;
+                    return filtroLotes === "quitados" ? q : !q;
+                  })
+                  .map((c) => {
+                    const s = situacaoLote(c);
+                    return (
+                      <li key={c.id} className="flex items-center justify-between gap-2 rounded px-2 py-1 text-sm hover:bg-gray-50">
+                        <button onClick={() => aplicarCenario(c)} className="min-w-0 flex-1 truncate text-left text-gray-700 hover:text-brand-700" title="Carregar cenário">
+                          {c.nome}
+                          <span className="ml-2 text-xs text-gray-400">{s.total} título(s)</span>
+                        </button>
+                        {s.quitado ? (
+                          <span className="shrink-0 rounded-full bg-green-50 px-2 py-0.5 text-xs text-green-700">✓ quitado</span>
+                        ) : s.pagos > 0 ? (
+                          <span className="shrink-0 rounded-full bg-amber-50 px-2 py-0.5 text-xs text-amber-700">{s.pagos}/{s.total} pagos</span>
+                        ) : null}
+                        <button onClick={() => setDetalhe(c)} className="shrink-0 text-xs text-gray-400 hover:text-brand-700" title="Ver lista do lote (pagos e em aberto)">📋</button>
+                        <button onClick={() => excluirCenario(c)} className="text-xs text-gray-300 hover:text-red-600" title="Excluir">🗑</button>
+                      </li>
+                    );
+                  })}
               </ul>
             )}
           </div>
         )}
       </div>
+
+      {/* Detalhe / histórico de um lote salvo */}
+      {detalhe && (() => {
+        const itens = itensDoLote(detalhe);
+        const s = situacaoLote(detalhe);
+        const soma = (f: (i: any) => boolean) => itens.filter(f).reduce((t, i) => t + i.valor, 0);
+        const badge: Record<string, string> = {
+          pago: "bg-green-50 text-green-700", aberto: "bg-amber-50 text-amber-700",
+          cancelado: "bg-gray-100 text-gray-500", excluido: "bg-red-50 text-red-600",
+        };
+        const rotulo: Record<string, string> = { pago: "Pago", aberto: "Em aberto", cancelado: "Cancelado", excluido: "Excluído" };
+        return (
+          <div className="no-print fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4" onClick={() => setDetalhe(null)}>
+            <div className="flex max-h-[85vh] w-full max-w-3xl flex-col rounded-xl bg-white shadow-xl" onClick={(e) => e.stopPropagation()}>
+              <div className="flex items-start justify-between border-b border-gray-100 p-4">
+                <div>
+                  <h2 className="font-semibold text-gray-900">📋 {detalhe.nome}</h2>
+                  <p className="text-xs text-gray-400">
+                    Salvo em {new Date(detalhe.criado_em).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" })}
+                    {" · "}{s.pagos} de {s.total} pago(s)
+                    {detalhe.saldo_inicial != null && <> · saldo na época {formatCurrency(detalhe.saldo_inicial)}</>}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button onClick={() => imprimirHistorico(detalhe)} className="btn-ghost text-sm ring-1 ring-gray-200">🖨️ Imprimir</button>
+                  <button onClick={() => setDetalhe(null)} className="text-gray-400 hover:text-gray-700">✕</button>
+                </div>
+              </div>
+              <div className="overflow-y-auto">
+                <table className="min-w-full text-sm">
+                  <thead className="sticky top-0 bg-white text-left text-xs uppercase text-gray-400">
+                    <tr><th className="px-4 py-2">Descrição</th><th className="px-2 py-2">Vencimento</th><th className="px-2 py-2">Situação</th><th className="px-4 py-2 text-right">Valor</th></tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100">
+                    {itens.map((i) => (
+                      <tr key={i.id}>
+                        <td className="px-4 py-2">
+                          <p className="font-medium text-gray-900">{i.tipo === "receber" ? "🟢 " : "🔴 "}{i.descricao}</p>
+                          <p className="text-xs text-gray-400">{i.parte || "—"}</p>
+                        </td>
+                        <td className="px-2 py-2 text-gray-500">{formatDate(i.vencimento)}</td>
+                        <td className="px-2 py-2">
+                          <span className={`rounded-full px-2 py-0.5 text-xs ${badge[i.status] ?? ""}`}>{rotulo[i.status] ?? i.status}</span>
+                          {i.data_pagamento && <span className="ml-1 text-xs text-gray-400">{formatDate(i.data_pagamento)}</span>}
+                        </td>
+                        <td className="px-4 py-2 text-right tabular-nums">{formatCurrency(i.valor)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <div className="grid grid-cols-2 gap-2 border-t border-gray-100 bg-gray-50 p-4 text-sm sm:grid-cols-4">
+                <div><p className="text-xs text-gray-400">A pagar — pago</p><b className="text-green-700">{formatCurrency(soma((i) => i.tipo === "pagar" && i.status === "pago"))}</b></div>
+                <div><p className="text-xs text-gray-400">A pagar — em aberto</p><b className="text-red-600">{formatCurrency(soma((i) => i.tipo === "pagar" && i.status === "aberto"))}</b></div>
+                <div><p className="text-xs text-gray-400">A receber — recebido</p><b className="text-green-700">{formatCurrency(soma((i) => i.tipo === "receber" && i.status === "pago"))}</b></div>
+                <div><p className="text-xs text-gray-400">A receber — em aberto</p><b className="text-gray-700">{formatCurrency(soma((i) => i.tipo === "receber" && i.status === "aberto"))}</b></div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Painel de resultado */}
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
