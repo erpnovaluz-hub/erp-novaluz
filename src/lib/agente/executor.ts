@@ -6,6 +6,7 @@
 // =============================================================================
 import type { Acao, Contexto, ResultadoFerramenta } from "./tipos";
 import { META, FERRAMENTAS_TAREFA, FERRAMENTAS_LANCAMENTO } from "./ferramentas";
+import { normalizar } from "@/lib/planilha";
 import { indicadoresFinanceiros, checagensFinanceiras, projecaoCaixa, tendenciaFinanceira } from "./financeiro";
 import { ehGestao, executarGestao, executarAmarelaGestao, resumoAmarelaGestao, AMARELAS_GESTAO } from "./gestao";
 
@@ -119,6 +120,30 @@ export async function executar(nome: string, input: any, ctx: Contexto): Promise
     case "listar_empresas": {
       const { data, error } = await sb.from("empresas_consultoras").select("id,nome").limit(50);
       return error ? { ok: false, erro: error.message } : { ok: true, dados: data };
+    }
+
+    case "situacao_epi": {
+      // sob o acesso de quem conversa: epi_situacao() só responde para RH ou Estoque
+      const { data, error } = await sb.rpc("epi_situacao", { p_colaborador: null });
+      if (error) return { ok: false, erro: error.message.includes("epi_situacao") ? "O controle de EPI ainda não está instalado nesta empresa." : error.message };
+      const todas = (data ?? []) as any[];
+      if (todas.length === 0) return { ok: true, dados: { linhas: [], aviso: "Nenhuma função com EPI cadastrado (ou sem acesso a RH/Estoque)." } };
+      let linhas = todas;
+      if (p.colaborador) linhas = linhas.filter((r) => normalizar(r.colaborador_nome).includes(normalizar(p.colaborador)));
+      if (p.funcao) linhas = linhas.filter((r) => normalizar(r.funcao_nome).includes(normalizar(p.funcao)));
+      if (p.apenas_pendentes !== false) linhas = linhas.filter((r) => r.situacao !== "em_dia");
+      return {
+        ok: true,
+        dados: {
+          total: linhas.length,
+          ...(linhas.length > 80 ? { aviso: `Mostrando 80 de ${linhas.length} linhas — refine por colaborador ou função.` } : {}),
+          linhas: linhas.slice(0, 80).map((r) => ({
+            colaborador: r.colaborador_nome, funcao: r.funcao_nome, epi: r.produto_nome, situacao: r.situacao,
+            ultima_entrega: r.ultima_entrega, proxima_troca: r.proxima_troca, troca_dias: r.troca_dias,
+            ca: r.ca_numero, ca_validade: r.ca_validade,
+          })),
+        },
+      };
     }
 
     // ---- FINANCEIRO · leitura (F0) -------------------------------------------

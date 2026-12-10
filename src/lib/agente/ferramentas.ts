@@ -23,6 +23,7 @@ export const META: Record<string, { faixa: Faixa; reversivel: boolean }> = {
   listar_pessoas: { faixa: "leitura", reversivel: false },
   listar_modelos: { faixa: "leitura", reversivel: false },
   listar_empresas: { faixa: "leitura", reversivel: false },
+  situacao_epi: { faixa: "leitura", reversivel: false },
   // verdes
   criar_tarefa: { faixa: "verde", reversivel: true },
   atualizar_tarefa: { faixa: "verde", reversivel: false },
@@ -131,6 +132,21 @@ export const FERRAMENTAS: DefFerramenta[] = [
     name: "listar_empresas",
     description: "Lista as empresas que o usuário pode ver (id e nome). Útil para saber em qual empresa você está e quais existem.",
     input_schema: { type: "object", properties: {} },
+  },
+  {
+    name: "situacao_epi",
+    description:
+      "Controle de EPI (NR-6): para cada colaborador, os EPIs que a função dele exige, a última entrega, a data da próxima troca e a situação " +
+      "(nunca = nunca entregue, vencido, vence_breve = troca em até 7 dias, em_dia). Use para 'quem está com EPI vencido?', 'o que falta entregar ao Fulano?', " +
+      "'algum CA vencendo?'. Só consulta: a entrega é feita no balcão do almoxarifado (Estoque → Balcão, saída), e a ficha fica em RH → Controle de EPI.",
+    input_schema: {
+      type: "object",
+      properties: {
+        colaborador: { type: "string", description: "Parte do nome do colaborador (opcional)" },
+        funcao: { type: "string", description: "Parte do nome da função (opcional)" },
+        apenas_pendentes: { type: "boolean", description: "true (padrão) = só nunca entregue, vencido ou vencendo; false = inclui os em dia" },
+      },
+    },
   },
   {
     name: "criar_tarefa",

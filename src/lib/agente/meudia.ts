@@ -12,7 +12,7 @@
 // =============================================================================
 import Anthropic from "@anthropic-ai/sdk";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { acharOS } from "./sentinela";
+import { acharOS, resumoEpi } from "./sentinela";
 import { calcDono } from "./donos";
 import { MODELO_PADRAO } from "./claude";
 
@@ -66,6 +66,7 @@ export async function rodarBriefingPessoal(admin: SupabaseClient, empresaId: str
     .select("id", { count: "exact", head: true }).eq("empresa_consultora_id", empresaId).eq("status", "pendente");
   const { count: titVenc } = await admin.from("titulos_financeiros")
     .select("id", { count: "exact", head: true }).eq("empresa_consultora_id", empresaId).eq("status", "aberto").lt("vencimento", hoje);
+  const epi = await resumoEpi(admin, empresaId);
 
   let enviados = 0;
   for (const p of pessoas as any[]) {
@@ -75,7 +76,7 @@ export async function rodarBriefingPessoal(admin: SupabaseClient, empresaId: str
     const dono = calcDono(prem["agente_donos"], emailPorId.get(p.id) ?? null, p.papel);
 
     const texto = dono
-      ? await briefDono(modelo, nome, primeiroNome(p.nome), t, os, { riscosAlto, filaPend: filaPend ?? 0, titVenc: titVenc ?? 0 }, extras)
+      ? await briefDono(modelo, nome, primeiroNome(p.nome), t, os, { riscosAlto, filaPend: filaPend ?? 0, titVenc: titVenc ?? 0, epiPend: epi.pendentes.length, epiCa: epi.caRuim.length }, extras)
       : briefPessoal(primeiroNome(p.nome), t, os, extras);
     if (!texto) continue; // nada para hoje → não enche a pessoa de notificação
 
@@ -177,7 +178,7 @@ function briefPessoal(nome: string, t: ContTarefas, os: ContOS, extras: string[]
 async function briefDono(
   modelo: string, nomeAssist: string, nome: string,
   t: ContTarefas, os: ContOS,
-  g: { riscosAlto: number; filaPend: number; titVenc: number },
+  g: { riscosAlto: number; filaPend: number; titVenc: number; epiPend: number; epiCa: number },
   extras: string[] = [],
 ): Promise<string | null> {
   const meu = [...frasesTarefasOS(t, os), ...extras];
@@ -185,6 +186,8 @@ async function briefDono(
   if (g.filaPend > 0) gestao.push(`${g.filaPend} ação(ões) esperando sua aprovação na fila`);
   if (g.riscosAlto > 0) gestao.push(`${g.riscosAlto} risco(s) alto(s) em OS`);
   if (g.titVenc > 0) gestao.push(`${g.titVenc} título(s) vencido(s) em aberto`);
+  if (g.epiPend > 0) gestao.push(`${g.epiPend} colaborador(es) com EPI vencido ou nunca entregue`);
+  if (g.epiCa > 0) gestao.push(`${g.epiCa} EPI(s) com CA vencido, vencendo ou sem CA`);
   if (meu.length === 0 && gestao.length === 0) return null;
 
   const fatos = [
