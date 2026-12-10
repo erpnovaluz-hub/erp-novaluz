@@ -85,7 +85,7 @@ const TABELA_MODULO: Record<string, Area> = {
   composicao_custo: "comercial", parametros_preco: "comercial",
   titulos_financeiros: "financeiro", movimentacoes_caixa: "financeiro", contas_bancarias: "financeiro",
   categorias_financeiras: "financeiro", subcategorias_financeiras: "financeiro", simulacoes_caixa: "financeiro",
-  colaboradores: "rh", bonus_regras: "rh", bonus_producao: "rh",
+  colaboradores: "rh", bonus_regras: "rh", bonus_producao: "rh", funcoes: "rh", funcao_epis: "rh",
   produtos: "estoque", depositos: "estoque", fornecedores: "estoque",
   movimentacoes_estoque: "estoque", consumo_producao: "estoque", centros_custo: "estoque",
   inventarios: "estoque", inventario_itens: "estoque", vales_almox: "estoque", vale_itens: "estoque",

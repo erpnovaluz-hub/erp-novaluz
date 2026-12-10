@@ -145,7 +145,8 @@ export function iniciais(p?: Pessoa | null): string {
 
 // ---- automações (migration 0043) -------------------------------------------------
 export type Gatilho = "requisicao_aberta" | "pedido_emitido" | "os_aberta" | "titulo_vencendo" | "proposta_sem_retorno" | "estoque_minimo"
-  | "ferramenta_atrasada" | "manutencao_ferramenta" | "os_concluida" | "manutencao_os";
+  | "ferramenta_atrasada" | "manutencao_ferramenta" | "os_concluida" | "manutencao_os"
+  | "epi_troca" | "epi_ca_vencendo";
 
 export const AUTOMACOES: {
   gatilho: Gatilho; icon: string; titulo: string; quando: string; cria: string;
@@ -171,4 +172,8 @@ export const AUTOMACOES: {
     quando: "A próxima data de uma manutenção recorrente está chegando", cria: "A OS preventiva (com o responsável escolhido); ao concluir, agenda a próxima" },
   { gatilho: "manutencao_ferramenta", icon: "🛠️", tipo: "rotina", titulo: "Manutenção de ferramenta", parametro: "dias antes da data",
     quando: "Ferramenta/equipamento com manutenção ou calibração chegando", cria: "“Manutenção: FER-… — descrição”" },
+  { gatilho: "epi_troca", icon: "🦺", tipo: "rotina", titulo: "EPI para entregar / trocar", parametro: "dias antes da data de troca",
+    quando: "Colaborador com EPI da função nunca entregue, vencido ou com troca chegando", cria: "“Entregar EPI: Fulano (N itens)” — conclui sozinha quando a entrega no balcão zera as pendências" },
+  { gatilho: "epi_ca_vencendo", icon: "📜", tipo: "rotina", titulo: "CA de EPI vencendo", parametro: "dias antes da validade do CA",
+    quando: "EPI exigido por alguma função com o Certificado de Aprovação vencendo (ou vencido)", cria: "“CA vencendo: produto” para verificar o novo CA e atualizar o cadastro" },
 ];

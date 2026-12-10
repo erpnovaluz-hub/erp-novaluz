@@ -89,6 +89,8 @@ export const GROUPS: GroupDef[] = [
     { href: "/rh/relatorio", label: "Relatório da folha", icon: "📊" },
     { href: "/rh/beneficios", label: "Tipos de benefício", icon: "🎁" },
     { href: "/rh/adicionais", label: "Adicionais pré-fixados", icon: "🌙" },
+    { href: "/rh/epi", label: "Controle de EPI", icon: "🦺" },
+    { href: "/rh/funcoes", label: "Funções e EPIs", icon: "🧰" },
     { href: "/e/colaboradores", label: "Colaboradores", icon: "👷" },
     { href: "/rh/colaboradores", label: "Relatório de colaboradores", icon: "📋" },
   ] },
@@ -450,7 +452,7 @@ export const ENTITIES: Record<string, EntityDef> = {
   produtos: {
     key: "produtos", label: "Produto/Insumo", labelPlural: "Produtos / Insumos", icon: "🧱", group: "cadastros",
     titleField: "nome", searchField: "nome", orderBy: { column: "nome", ascending: true },
-    listColumns: ["codigo", "nome", "secao", "tipo", "unidade", "custo_medio", "estoque_minimo", "ativo"],
+    listColumns: ["codigo", "nome", "secao", "tipo", "unidade", "custo_medio", "estoque_minimo", "ca_numero", "ativo"],
     fields: [
       { key: "codigo", label: "Código", type: "text", hideInForm: true }, // gerado pelo sistema (PRD-0001) — migration 0068
       { key: "nome", label: "Nome", type: "text", required: true },
@@ -468,6 +470,8 @@ export const ENTITIES: Record<string, EntityDef> = {
       { key: "unidade", label: "Unidade", type: "text", placeholder: "un, kg, m…" },
       { key: "custo_medio", label: "Custo médio", type: "currency", hideInForm: true },
       { key: "estoque_minimo", label: "Estoque mínimo", type: "number" },
+      { key: "ca_numero", label: "Nº do CA (só EPI)", type: "text", placeholder: "Certificado de Aprovação" },
+      { key: "ca_validade", label: "Validade do CA (só EPI)", type: "date" },
       { key: "controla_patrimonio", label: "É patrimônio (ferramenta/equipamento: cada unidade recebida vira item com etiqueta)", type: "boolean" },
       { key: "ativo", label: "Ativo", type: "boolean" },
     ],
@@ -521,11 +525,12 @@ export const ENTITIES: Record<string, EntityDef> = {
     key: "colaboradores", label: "Colaborador", labelPlural: "Colaboradores", icon: "👷", group: "cadastros",
     titleField: "nome", searchField: "nome", orderBy: { column: "nome", ascending: true },
     reportRoute: "/rh/colaboradores",
-    listColumns: ["nome", "cargo", "funcao_padrao", "tipo_contrato", "salario_base", "ativo"],
+    listColumns: ["nome", "cargo", "funcao_id", "tipo_contrato", "salario_base", "ativo"],
     fields: [
       { key: "nome", label: "Nome", type: "text", required: true },
       { key: "cargo", label: "Cargo", type: "text" },
-      { key: "funcao_padrao", label: "Função padrão", type: "text" },
+      // lista vem de RH → Funções e EPIs; define quais EPIs o colaborador precisa (migration 0082)
+      { key: "funcao_id", label: "Função", type: "ref", ref: { table: "funcoes", labelField: "nome" } },
       { key: "data_admissao", label: "Admissão", type: "date" },
       { key: "tipo_contrato", label: "Tipo de contrato", type: "select", options: [
         { value: "mensalista", label: "Mensalista" },

@@ -85,5 +85,59 @@ export async function sinaisGerais(admin: SupabaseClient, empresaId: string): Pr
     const abaixo = prods.filter((p: any) => (soma[p.id] ?? 0) < Number(p.estoque_minimo)).length;
     if (abaixo > 0) sinais.push(`${abaixo} item(ns) de estoque abaixo do mínimo.`);
   }
+
+  sinais.push(...frasesEpi(await resumoEpi(admin, empresaId)));
   return sinais;
+}
+
+// ---- EPI (migrations 0082-0085) ----------------------------------------------------
+// Mesma regra das automações: função × última entrega. Só gera sinal se a
+// empresa usa o controle (alguma função com EPI cadastrado).
+export type ResumoEpi = {
+  usa: boolean;
+  pendentes: { nome: string; itens: number }[]; // nunca entregue ou vencido
+  itensPendentes: number;
+  vencendo7: number;                             // trocas nos próximos 7 dias
+  caRuim: string[];                              // EPIs exigidos com CA vencido/vencendo 30d ou sem CA
+  semFuncao: number;
+};
+
+export async function resumoEpi(admin: SupabaseClient, empresaId: string): Promise<ResumoEpi> {
+  const vazio: ResumoEpi = { usa: false, pendentes: [], itensPendentes: 0, vencendo7: 0, caRuim: [], semFuncao: 0 };
+  const { data, error } = await admin.rpc("_epi_situacao_emp", { p_emp: empresaId, p_colaborador: null });
+  if (error || !data || data.length === 0) return vazio;   // sem a migration ou sem regras: fica quieto
+
+  const porPessoa = new Map<string, { nome: string; itens: number }>();
+  let vencendo7 = 0;
+  const limiteCa = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
+  const ca = new Map<string, string>();
+  for (const r of data as any[]) {
+    if (r.situacao === "nunca" || r.situacao === "vencido") {
+      const p = porPessoa.get(r.colaborador_id) ?? { nome: r.colaborador_nome, itens: 0 };
+      p.itens++; porPessoa.set(r.colaborador_id, p);
+    } else if (r.situacao === "vence_breve") vencendo7++;
+    if (!r.ca_numero) ca.set(r.produto_id, `${r.produto_nome} (sem CA)`);
+    else if (r.ca_validade && r.ca_validade <= limiteCa) ca.set(r.produto_id, `${r.produto_nome} (CA ${r.ca_validade < hoje() ? "vencido" : "vence"} ${r.ca_validade})`);
+  }
+  const { count } = await admin.from("colaboradores").select("id", { count: "exact", head: true })
+    .eq("empresa_consultora_id", empresaId).eq("ativo", true).is("funcao_id", null);
+
+  const pendentes = [...porPessoa.values()].sort((a, b) => b.itens - a.itens || a.nome.localeCompare(b.nome));
+  return {
+    usa: true, pendentes, itensPendentes: pendentes.reduce((s, p) => s + p.itens, 0),
+    vencendo7, caRuim: [...ca.values()].sort(), semFuncao: count ?? 0,
+  };
+}
+
+export function frasesEpi(r: ResumoEpi): string[] {
+  if (!r.usa) return [];
+  const f: string[] = [];
+  if (r.pendentes.length) {
+    const nomes = r.pendentes.slice(0, 3).map((p) => p.nome).join(", ") + (r.pendentes.length > 3 ? ` e mais ${r.pendentes.length - 3}` : "");
+    f.push(`EPI: ${r.pendentes.length} colaborador(es) com EPI vencido ou nunca entregue (${r.itensPendentes} item(ns)) — ${nomes}.`);
+  }
+  if (r.vencendo7) f.push(`EPI: ${r.vencendo7} troca(s) de EPI nos próximos 7 dias.`);
+  if (r.caRuim.length) f.push(`EPI: CA pendente em ${r.caRuim.length} EPI(s) — ${r.caRuim.slice(0, 3).join("; ")}${r.caRuim.length > 3 ? "…" : ""}.`);
+  if (r.semFuncao) f.push(`EPI: ${r.semFuncao} colaborador(es) ativo(s) sem função cadastrada (o controle de EPI não sabe o que cobrar deles).`);
+  return f;
 }
