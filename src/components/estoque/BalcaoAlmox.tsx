@@ -5,9 +5,10 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { useAcesso, usePode } from "@/components/AcessoProvider";
 import Badge from "@/components/Badge";
-import { formatDateTime } from "@/lib/format";
+import { formatDate, formatDateTime } from "@/lib/format";
 import { normalizar, numeroBR } from "@/lib/planilha";
 import { DESTINOS, TIPOS_VALE, TIPO_VALE_OPTS, qtdBR, type DestinoTipo, type TipoVale } from "@/lib/almox";
+import { MOTIVOS_ANTECIPADA, SITUACAO_EPI, precisaEntregar, type MotivoAntecipada, type SituacaoEpi } from "@/lib/epi";
 
 type Produto = { id: string; codigo: string | null; nome: string; unidade: string | null; custo_medio: number | null };
 type Linha = { produto: Produto; qtd: string; custo: string };
@@ -44,6 +45,9 @@ export default function BalcaoAlmox() {
   const [erro, setErro] = useState<string | null>(null);
   const [gravando, setGravando] = useState(false);
   const [feito, setFeito] = useState<{ id: string; numero: string } | null>(null);
+  // EPI (migration 0083): o que a função de quem retira exige × o que já recebeu
+  const [epis, setEpis] = useState<SituacaoEpi[]>([]);
+  const [motivos, setMotivos] = useState<Record<string, MotivoAntecipada>>({});
 
   // cadastros de apoio
   useEffect(() => {
@@ -83,7 +87,14 @@ export default function BalcaoAlmox() {
     setRecentes(data ?? []);
   }, [supabase]);
 
+  const carregarEpis = useCallback(async () => {
+    if (tipo !== "saida" || !colaborador) { setEpis([]); return; }
+    const { data, error } = await supabase.rpc("epi_situacao", { p_colaborador: colaborador });
+    setEpis(error ? [] : ((data ?? []) as SituacaoEpi[]));   // sem a migration 0083 o balcão segue normal
+  }, [supabase, tipo, colaborador]);
+
   useEffect(() => { carregarSaldos(); }, [carregarSaldos]);
+  useEffect(() => { carregarEpis(); }, [carregarEpis]);
   useEffect(() => { carregarRecentes(); }, [carregarRecentes]);
 
   function trocarDeposito(id: string) {
@@ -98,10 +109,17 @@ export default function BalcaoAlmox() {
     return produtos.filter((p) => !ja.has(p.id) && (normalizar(p.nome).includes(q) || normalizar(p.codigo).includes(q))).slice(0, 8);
   }, [busca, produtos, linhas]);
 
-  function addProduto(p: Produto) {
-    setLinhas((l) => [...l, { produto: p, qtd: "1", custo: "" }]);
+  function addProduto(p: Produto, qtd = 1) {
+    setLinhas((l) => (l.some((x) => x.produto.id === p.id) ? l : [...l, { produto: p, qtd: String(qtd).replace(".", ","), custo: "" }]));
     setBusca("");
   }
+  const produtoPorId = useMemo(() => Object.fromEntries(produtos.map((p) => [p.id, p])), [produtos]);
+  function addEpi(e: SituacaoEpi) {
+    const p = produtoPorId[e.produto_id];
+    if (p) addProduto(p, Number(e.quantidade) || 1);
+  }
+  const epiPorProduto = useMemo(() => Object.fromEntries(epis.map((e) => [e.produto_id, e])), [epis]);
+  const pendentesEpi = epis.filter((e) => precisaEntregar(e.situacao) && !linhas.some((l) => l.produto.id === e.produto_id));
   function mudar(i: number, campo: "qtd" | "custo", v: string) {
     setLinhas((l) => l.map((x, k) => (k === i ? { ...x, [campo]: v } : x)));
   }
@@ -124,7 +142,7 @@ export default function BalcaoAlmox() {
   }
 
   function limpar(manterPessoa = false) {
-    setLinhas([]); setObs(""); setNf(""); setFornecedor(""); setErro(null);
+    setLinhas([]); setObs(""); setNf(""); setFornecedor(""); setErro(null); setMotivos({});
     if (!manterPessoa) { setColaborador(""); setDestTipo(""); setDestId(""); }
   }
 
@@ -152,12 +170,18 @@ export default function BalcaoAlmox() {
         custo_unitario: tipo === "entrada" && gerencia && l.custo.trim() ? numeroBR(l.custo) : null,
       })),
     };
-    const { data, error } = await supabase.rpc("registrar_vale", { p });
+    // EPI trocado antes do prazo: o motivo vai junto (registrar_vale_epi = registrar_vale + motivos)
+    const antecipados = linhas.filter((l) => epiPorProduto[l.produto.id]?.situacao === "em_dia");
+    const { data, error } = antecipados.length
+      ? await supabase.rpc("registrar_vale_epi", {
+          p: { ...p, epi_motivos: Object.fromEntries(antecipados.map((l) => [l.produto.id, motivos[l.produto.id] ?? "dano"])) },
+        })
+      : await supabase.rpc("registrar_vale", { p });
     setGravando(false);
     if (error) { setErro(error.message); return; }
     setFeito(data as any);
     limpar(true);
-    carregarSaldos(); carregarRecentes();
+    carregarSaldos(); carregarRecentes(); carregarEpis();
   }
 
   const nomeEquipe = useMemo(() => Object.fromEntries(equipe.map((e) => [e.id, e.nome])), [equipe]);
@@ -238,6 +262,34 @@ export default function BalcaoAlmox() {
                 </p>
               )}
             </div>
+            {tipo === "saida" && colaborador && epis.length > 0 && (
+              <div className="rounded-lg border border-amber-200 bg-amber-50/60 p-3">
+                <div className="mb-2 flex flex-wrap items-center gap-2">
+                  <span className="flex-1 text-sm font-medium text-gray-800">🦺 EPIs da função · {epis[0].funcao_nome}</span>
+                  {pendentesEpi.length > 0 && (
+                    <button type="button" className="rounded-lg bg-amber-600 px-3 py-1 text-xs font-medium text-white hover:bg-amber-700"
+                      onClick={() => pendentesEpi.forEach(addEpi)}>+ incluir {pendentesEpi.length} pendente{pendentesEpi.length > 1 ? "s" : ""}</button>
+                  )}
+                </div>
+                <ul className="space-y-1">
+                  {epis.map((e) => {
+                    const st = SITUACAO_EPI[e.situacao];
+                    const noVale = linhas.some((l) => l.produto.id === e.produto_id);
+                    return (
+                      <li key={e.produto_id} className="flex flex-wrap items-center gap-2 text-sm">
+                        <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${st.chip}`}>{st.label}</span>
+                        <span className="min-w-0 flex-1 truncate text-gray-800">{e.produto_nome}</span>
+                        <span className="text-xs text-gray-500">
+                          {e.ultima_entrega ? `última ${formatDate(e.ultima_entrega)} · troca ${formatDate(e.proxima_troca)}` : "nunca recebeu"}
+                        </span>
+                        {noVale ? <span className="w-16 text-right text-xs text-green-700">no vale ✓</span>
+                          : <button type="button" className="w-16 text-right text-xs font-medium text-brand-600 hover:underline" onClick={() => addEpi(e)}>+ incluir</button>}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            )}
           </>
         ) : (
           <div className="grid gap-3 sm:grid-cols-2">
@@ -298,6 +350,15 @@ export default function BalcaoAlmox() {
                         <button type="button" className="h-10 w-10 rounded-r-lg border text-lg" onClick={() => passo(i, 1)}>+</button>
                       </div>
                       <span className="text-sm text-gray-500">{l.produto.unidade}</span>
+                      {tipo === "saida" && epiPorProduto[l.produto.id]?.situacao === "em_dia" && (
+                        <label className="ml-auto flex items-center gap-1 text-xs text-amber-700">
+                          troca antes do prazo:
+                          <select className="rounded border border-amber-300 bg-white px-1 py-1 text-xs" value={motivos[l.produto.id] ?? "dano"}
+                            onChange={(e) => setMotivos((m) => ({ ...m, [l.produto.id]: e.target.value as MotivoAntecipada }))}>
+                            {MOTIVOS_ANTECIPADA.map((m) => <option key={m.value} value={m.value}>{m.label}</option>)}
+                          </select>
+                        </label>
+                      )}
                       {tipo === "entrada" && gerencia && (
                         <input inputMode="decimal" className="inp ml-auto w-32 py-1.5 text-right" placeholder={`custo (${String(l.produto.custo_medio ?? 0).replace(".", ",")})`}
                           value={l.custo} onChange={(e) => mudar(i, "custo", e.target.value)} title="Vazio = custo médio atual" />
