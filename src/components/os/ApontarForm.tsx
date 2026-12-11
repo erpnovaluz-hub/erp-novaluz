@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { numeroBR } from "@/lib/planilha";
+import { dataLocal } from "@/lib/equipe";
 
 type Opcao = { id: string; nome: string };
 export const TIPOS_HORA = [
@@ -28,10 +29,29 @@ export default function ApontarForm({ osId, atividades, onSalvo }: {
   const [obs, setObs] = useState("");
   const [erro, setErro] = useState<string | null>(null);
   const [gravando, setGravando] = useState(false);
+  const [doMapa, setDoMapa] = useState(0);
 
   useEffect(() => {
     supabase.from("vw_equipe").select("id, nome").eq("ativo", true).order("nome").range(0, 4999).then(({ data: d }) => setEquipe(d ?? []));
   }, [supabase]);
+  // equipe do Mapa da equipe (0086) no dia: quem estava na OS, menos faltas e quem já foi apontado
+  useEffect(() => {
+    let vivo = true;
+    (async () => {
+      const [p, f, a] = await Promise.all([
+        supabase.from("os_equipe").select("colaborador_id, entrada, saida").eq("os_id", osId).range(0, 1999),
+        supabase.from("equipe_presencas").select("colaborador_id").eq("data", data).in("status", ["falta", "atestado"]).range(0, 1999),
+        supabase.from("os_apontamentos").select("colaborador_id").eq("os_id", osId).eq("data", data).range(0, 1999),
+      ]);
+      if (!vivo || p.error) { if (vivo) setDoMapa(0); return; }   // sem a 0086: segue como antes
+      const fora = new Set([...((f.data ?? []) as any[]), ...((a.data ?? []) as any[])].map((x) => x.colaborador_id));
+      const ids = [...new Set(((p.data ?? []) as { colaborador_id: string; entrada: string; saida: string | null }[])
+        .filter((x) => dataLocal(x.entrada) <= data && (!x.saida || dataLocal(x.saida) >= data))
+        .map((x) => x.colaborador_id))].filter((id) => !fora.has(id));
+      setSel(ids); setDoMapa(ids.length);
+    })();
+    return () => { vivo = false; };
+  }, [supabase, osId, data]);
   useEffect(() => {
     const a = atividades.find((x) => x.id === atividade);
     setPct(a?.conclusao_pct != null ? String(a.conclusao_pct) : "");
@@ -53,7 +73,7 @@ export default function ApontarForm({ osId, atividades, onSalvo }: {
     setGravando(false);
     if (error) { setErro(error.message); return; }
     const n = sel.length;
-    setSel([]); setObs("");
+    setSel([]); setObs(""); setDoMapa(0);
     onSalvo(n);
   }
 
@@ -72,6 +92,7 @@ export default function ApontarForm({ osId, atividades, onSalvo }: {
             );
           })}
         </div>
+        {doMapa > 0 && <p className="mt-1 text-xs text-brand-700">{doMapa} pessoa(s) já marcadas pelo Mapa da equipe. Confira antes de apontar.</p>}
       </div>
       <div className="grid grid-cols-3 gap-2">
         <label className="block"><span className="lbl">Dia</span><input type="date" className="inp" value={data} onChange={(e) => setData(e.target.value)} /></label>

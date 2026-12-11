@@ -20,6 +20,7 @@ export type FieldDef = {
   ref?: { table: string; labelField: string };
   hideInForm?: boolean;    // campo calculado por trigger — só leitura na lista
   placeholder?: string;
+  defaultValue?: unknown;  // valor inicial só no cadastro novo
 };
 
 export type GroupKey = "comercial" | "cadastros" | "estoque" | "compras" | "financeiro" | "rh" | "producao" | "impacto" | "os" | "relatorios";
@@ -103,6 +104,7 @@ export const GROUPS: GroupDef[] = [
   ] },
   { key: "os", label: "Ordens de Serviço", icon: "🧷", extras: [
     { href: "/os", label: "Ordens de Serviço", icon: "📋" },
+    { href: "/os/mapa", label: "Mapa da equipe", icon: "🗺️" },
     { href: "/os/apontar", label: "Apontar horas", icon: "⏱️" },
     { href: "/os/indicadores", label: "Indicadores de OS", icon: "📈" },
     { href: "/e/obras_servicos", label: "Obras (cadastro)", icon: "🏗️" },
@@ -539,6 +541,8 @@ export const ENTITIES: Record<string, EntityDef> = {
       { key: "salario_base", label: "Salário base (mensalista)", type: "currency" },
       { key: "valor_diaria", label: "Valor da diária (diarista)", type: "currency" },
       { key: "custo_hora", label: "Custo/hora", type: "currency" },
+      // aparece no Mapa da equipe (migration 0086); o escritório desmarca
+      { key: "campo", label: "Vai a campo (aparece no mapa da equipe)", type: "boolean", defaultValue: true },
       { key: "ativo", label: "Ativo", type: "boolean" },
     ],
   },

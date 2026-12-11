@@ -85,6 +85,27 @@ export function pontoPadrao(competencia: string): Ponto {
   return p;
 }
 
+// ===== Ponto sugerido pelo Mapa da equipe (migration 0086) =====
+// O mapa só conhece os dias com chamada/ausência; o resto do calendário fica como está.
+// Diarista: o calendário guarda só os dias de diária ("presente"); qualquer outra coisa = sem diária.
+export function aplicarSugestaoPonto(base: Ponto, sug: Ponto, diarista: boolean): Ponto {
+  const p: Ponto = { ...base };
+  for (const [dia, st] of Object.entries(sug)) {
+    if (diarista) { if (st === "presente") p[dia] = "presente"; else delete p[dia]; }
+    else p[dia] = st;
+  }
+  return p;
+}
+
+export type DiferencaPonto = { dia: string; atual: PontoStatus | null; mapa: PontoStatus };
+// dias em que o ponto salvo difere do mapa (diarista compara só diária × sem diária)
+export function diferencasPonto(atual: Ponto, sug: Ponto, diarista: boolean): DiferencaPonto[] {
+  return Object.entries(sug)
+    .filter(([dia, st]) => diarista ? (st === "presente") !== (atual[dia] === "presente") : atual[dia] !== st)
+    .map(([dia, st]) => ({ dia, atual: atual[dia] ?? null, mapa: st }))
+    .sort((a, b) => a.dia.localeCompare(b.dia));
+}
+
 // DSRs perdidos = nº de semanas (seg–dom) distintas que contêm pelo menos uma falta.
 // Assim, 2 faltas na mesma semana perdem só 1 DSR (regra da Lei 605/49).
 export function contarDsrPerdidos(ponto: Ponto): number {

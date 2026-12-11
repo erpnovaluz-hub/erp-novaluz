@@ -13,6 +13,7 @@ import { useAcesso } from "@/components/AcessoProvider";
 import OSControle from "@/components/os/OSControle";
 import OSResultado from "@/components/os/OSResultado";
 import OSApontamentos from "@/components/os/OSApontamentos";
+import OSEquipeHistorico from "@/components/os/OSEquipeHistorico";
 import OSFotos from "@/components/os/OSFotos";
 import OSChecklist from "@/components/os/OSChecklist";
 import OSMateriais from "@/components/os/OSMateriais";
@@ -204,6 +205,8 @@ export default function OSDetail({ osId }: { osId: string }) {
           </table>
         )}
       </Secao>
+
+      <OSEquipeHistorico osId={osId} />
 
       <OSApontamentos osId={osId} atividades={atividades as any} onChange={carregar} />
 

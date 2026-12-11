@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { formatCurrency } from "@/lib/format";
 import { adicionalVale, corAdicional, siglaAdicional, totalAdicionaisDia, resumoAdicionaisDia, type AdicionalFixo, type AdicionaisDia } from "@/lib/adicionaisDia";
-import { calcularFolha, ultimoDiaMes, pontoPadrao, contarPonto, contarDsrPerdidos, type Ponto, type PontoStatus } from "@/lib/folha";
+import { calcularFolha, ultimoDiaMes, pontoPadrao, contarPonto, contarDsrPerdidos, aplicarSugestaoPonto, diferencasPonto, type Ponto, type PontoStatus } from "@/lib/folha";
 
 type Colab = { id: string; nome: string; cargo: string | null; salario_base: number | null; tipo_contrato: string | null; valor_diaria: number | null };
 type Tipo = { id: string; nome: string; modo: "diario" | "fixo" };
@@ -44,6 +44,10 @@ export default function CalculadoraFolha() {
   const [heUtilPct, setHeUtilPct] = useState("63");
   const [heDomingo, setHeDomingo] = useState("");
   const [ponto, setPonto] = useState<Ponto>({});
+  // ponto sugerido pelo Mapa da equipe; doMapa = nº de dias que vieram dele no preenchimento automático
+  const [pontoMapa, setPontoMapa] = useState<Ponto>({});
+  const [doMapa, setDoMapa] = useState(0);
+  const [ignorarMapa, setIgnorarMapa] = useState(false);
   const [descHoras, setDescHoras] = useState("");
   const [descValor, setDescValor] = useState("");
   const [bonificacao, setBonificacao] = useState("");
@@ -152,7 +156,17 @@ export default function CalculadoraFolha() {
     setHeUtil(l ? String(l.he_util_horas ?? "") : aprov.util ? String(aprov.util) : "");
     setHeUtilPct(l ? String(l.he_util_pct ?? "63") : "63");
     setHeDomingo(l ? String(l.he_domingo_horas ?? "") : aprov.domingo ? String(aprov.domingo) : "");
-    setPonto(l && l.ponto && Object.keys(l.ponto).length ? (l.ponto as Ponto) : ehDiarista ? {} : pontoPadrao(competencia));
+    // Mapa da equipe: sem a 0086 (ou sem permissão) volta vazio e nada muda
+    const { data: sugRaw } = await supabase.rpc("equipe_ponto_sugerido", { p_colaborador: colaboradorId, p_competencia: competencia });
+    const sug = (sugRaw && typeof sugRaw === "object" ? sugRaw : {}) as Ponto;
+    const salvo = l && l.ponto && Object.keys(l.ponto).length ? (l.ponto as Ponto) : null;
+    setPontoMapa(sug); setIgnorarMapa(false);
+    if (salvo) { setPonto(salvo); setDoMapa(0); }
+    else {
+      const base = ehDiarista ? {} : pontoPadrao(competencia);
+      setPonto(aplicarSugestaoPonto(base, sug, ehDiarista));
+      setDoMapa(diferencasPonto(base, sug, ehDiarista).length);
+    }
     setDescHoras(l ? String(l.desc_horas ?? "") : "");
     setDescValor(l ? String(l.desc_valor ?? "") : "");
     setBonificacao(l ? String(l.bonificacao ?? "") : "");
@@ -168,6 +182,7 @@ export default function CalculadoraFolha() {
   useEffect(() => { carregar(); }, [carregar]);
 
   const cnt = contarPonto(ponto);
+  const difMapa = ignorarMapa ? [] : diferencasPonto(ponto, pontoMapa, diarista);
   const dsrDias = contarDsrPerdidos(ponto);
   // benefício por dia = valor/dia × dias presentes; fixo = valor mensal
   const beneficioTotal = (t: Tipo) => t.modo === "diario" ? num(beneficios[t.id]) * cnt.presentes : num(beneficios[t.id]);
@@ -447,6 +462,7 @@ export default function CalculadoraFolha() {
             <Campo label="Passagem" dica="R$/dia"><Inp valor={passagemDia} onChange={setPassagemDia} /></Campo>
           </Secao>
 
+          <AvisoMapa dif={difMapa} doMapa={doMapa} diarista onAplicar={() => { setPonto(aplicarSugestaoPonto(ponto, pontoMapa, true)); setDoMapa(0); }} onIgnorar={() => setIgnorarMapa(true)} />
           <div>
             <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-gray-400">Diárias do mês</h3>
             <CalendarioPonto competencia={competencia} ponto={ponto} setPonto={setPonto} contagem={cnt} diarista
@@ -503,6 +519,7 @@ export default function CalculadoraFolha() {
             <Campo label="Abono família (R$)"><Inp valor={abono} onChange={setAbono} /></Campo>
           </Secao>
 
+          <AvisoMapa dif={difMapa} doMapa={doMapa} onAplicar={() => { setPonto(aplicarSugestaoPonto(ponto, pontoMapa, false)); setDoMapa(0); }} onIgnorar={() => setIgnorarMapa(true)} />
           <div>
             <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-gray-400">Apontamento do mês</h3>
             <CalendarioPonto competencia={competencia} ponto={ponto} setPonto={setPonto} contagem={cnt}
@@ -832,4 +849,29 @@ function CalendarioPonto({
 }
 function Leg({ cor, t }: { cor: string; t: string }) {
   return <span className="flex items-center gap-1"><span className={`inline-block h-2.5 w-2.5 rounded-sm ${cor}`} /> {t}</span>;
+}
+
+// Aviso do Mapa da equipe sobre o calendário: o que veio dele (ponto novo) ou onde o
+// ponto salvo diverge da chamada (faltas/atestados/folgas). Nada grava sozinho: quem salva é a gerência.
+const ROT_PONTO: Record<string, string> = { presente: "presente", falta: "falta", atestado: "atestado", feriado: "feriado", folga: "folga" };
+function AvisoMapa({ dif, doMapa, diarista = false, onAplicar, onIgnorar }: {
+  dif: { dia: string; atual: string | null; mapa: string }[]; doMapa: number; diarista?: boolean; onAplicar: () => void; onIgnorar: () => void;
+}) {
+  const ddmm = (d: string) => `${d.slice(8, 10)}/${d.slice(5, 7)}`;
+  const rot = (s: string | null) => diarista ? (s === "presente" ? "diária" : "sem diária") : s ? ROT_PONTO[s] ?? s : "vazio";
+  if (dif.length) return (
+    <div className="rounded-md border border-brand-100 bg-brand-50 px-3 py-2 text-xs text-brand-700">
+      <p><b>🗺️ O Mapa da equipe tem {dif.length} dia(s) diferente(s) deste ponto:</b>{" "}
+        {dif.slice(0, 8).map((d) => `${ddmm(d.dia)} ${rot(d.atual)} → ${rot(d.mapa)}`).join(" · ")}{dif.length > 8 ? ` · +${dif.length - 8}` : ""}</p>
+      <div className="mt-1.5 flex gap-3">
+        <button type="button" className="font-semibold underline" onClick={onAplicar}>Aplicar no calendário</button>
+        <button type="button" className="text-brand-600/80 underline" onClick={onIgnorar}>Ignorar</button>
+      </div>
+      <p className="mt-1 text-brand-600/80">Aplicar só muda o calendário na tela: confira e salve o lançamento.</p>
+    </div>
+  );
+  if (doMapa) return (
+    <p className="rounded-md bg-brand-50 px-3 py-2 text-xs text-brand-700">🗺️ {doMapa} dia(s) do calendário vieram da chamada do Mapa da equipe. Confira antes de salvar.</p>
+  );
+  return null;
 }
