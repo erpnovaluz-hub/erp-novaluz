@@ -44,7 +44,7 @@ export default function MapaEquipe() {
   const [aviso, setAviso] = useState<string | null>(null);
   const [verAFazer, setVerAFazer] = useState(false);
   const [ficha, setFicha] = useState<string | null>(null);
-  const avisoT = useRef<ReturnType<typeof setTimeout>>();
+  const avisoT = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   const avisar = useCallback((t: string) => {
     setAviso(t); clearTimeout(avisoT.current); avisoT.current = setTimeout(() => setAviso(null), 2800);
