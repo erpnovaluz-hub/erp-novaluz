@@ -5,7 +5,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { createClient } from "@/lib/supabase/client";
 import { osAtrasada, statusOSLabel } from "@/lib/os";
 import FichaCampo from "@/components/os/FichaCampo";
-import { AUSENCIA, diaNaOS, hojeBR, pendenteChamada, type LinhaMapa, type Presenca, type TipoAusencia } from "@/lib/equipe";
+import { AUSENCIA, MARCOS_SEQUENCIA, diaNaOS, hojeBR, pendenteChamada, type LinhaMapa, type Presenca, type TipoAusencia } from "@/lib/equipe";
 
 // =============================================================================
 // Mapa da equipe (só gerência): chamada da manhã → quem está em qual OS → fechar o dia.
@@ -125,7 +125,12 @@ export default function MapaEquipe() {
     if (!(await rpc("equipe_marcar", { p_colaborador: colab, p_status: status, p_data: hoje }))) return false;
     if (guardar) setPilha((p) => [...p, { tipo: "marcar", colab, antes }]);
     const l = pessoa(colab);
-    if (l && status === "presente") avisar(`${primeiro(l.nome)} presente · ${l.sequencia + 1} dias seguidos`);
+    if (l && status === "presente") {
+      // a chamada de hoje ainda não contava: com ela a sequência vira +1
+      const seq = l.presenca === "presente" ? l.sequencia : l.sequencia + 1;
+      if (l.presenca !== "presente" && MARCOS_SEQUENCIA.includes(seq)) { avisar(`${primeiro(l.nome)} chegou a ${seq} dias seguidos sem faltar!`); festa(); }
+      else avisar(`${primeiro(l.nome)} presente · ${seq} dias seguidos`);
+    }
     if (l && status === "falta") avisar(`${primeiro(l.nome)} marcado com falta`);
     if (l && status === "atestado") avisar(`${primeiro(l.nome)} com atestado`);
     await carregar();
@@ -157,12 +162,15 @@ export default function MapaEquipe() {
   }
 
   async function todosPresentes() {
+    const marcos = pendentes.filter((l) => MARCOS_SEQUENCIA.includes(l.sequencia + 1));
     if (!(await rpc("equipe_marcar_todos", { p_data: hoje }))) return;
     setPilha([]);
     const semFalta = !faltas.length;
+    pendAnt.current = 0;   // a comemoração da chamada completa fica aqui
     await carregar();
-    avisar(semFalta ? "Chamada completa · equipe inteira presente" : "Chamada completa");
-    if (semFalta) festa();
+    avisar(marcos.length ? `Marco de presença: ${marcos.map((l) => `${primeiro(l.nome)} (${l.sequencia + 1} dias)`).join(", ")}`
+      : semFalta ? "Chamada completa · equipe inteira presente" : "Chamada completa");
+    if (semFalta || marcos.length) festa();
   }
 
   // chamada fechou sozinha (último marcado) → comemora se ninguém faltou

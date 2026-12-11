@@ -5,7 +5,7 @@ import { useEffect, useMemo, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { formatDate } from "@/lib/format";
 import { statusOSLabel } from "@/lib/os";
-import { AUSENCIA, MOTIVO_SAIDA, PRESENCA, dataLocal, diasPassagem, hojeBR, type LinhaMapa, type MotivoSaida, type Presenca, type TipoAusencia } from "@/lib/equipe";
+import { AUSENCIA, MOTIVO_SAIDA, PRESENCA, dataLocal, diasPassagem, hojeBR, medalhas, nivel, type LinhaMapa, type MotivoSaida, type Presenca, type TipoAusencia } from "@/lib/equipe";
 
 type Passagem = { id: string; os_id: string; entrada: string; saida: string | null; motivo_saida: string | null;
   ordens_servico: { numero: string | null; titulo: string; status: string } | null };
@@ -25,6 +25,8 @@ export default function FichaCampo({ id, onFechar }: { id: string; onFechar?: ()
   const [horas, setHoras] = useState<Record<string, number>>({});
   const [pres, setPres] = useState<Record<string, Presenca>>({});
   const [carregando, setCarregando] = useState(true);
+  const [osConcluidas, setOsConcluidas] = useState(0);
+  const [mesSemFalta, setMesSemFalta] = useState(false);
   const dias = useMemo(() => ultimosDias(30), []);
 
   useEffect(() => {
@@ -45,6 +47,17 @@ export default function FichaCampo({ id, onFechar }: { id: string; onFechar?: ()
       for (const x of (a.data ?? []) as { os_id: string; horas: number }[]) h[x.os_id] = (h[x.os_id] ?? 0) + Number(x.horas);
       setHoras(h);
       setPres(Object.fromEntries(((f.data ?? []) as { data: string; status: Presenca }[]).map((x) => [x.data, x.status])));
+      // reconhecimento: OS concluídas em que trabalhou (mapa ou apontamento) e o mês passado
+      const osIds = [...new Set([...((e.data ?? []) as any[]).map((x) => x.os_id), ...Object.keys(h)])];
+      const hj = new Date(); const ini = new Date(hj.getFullYear(), hj.getMonth() - 1, 1); const fim = new Date(hj.getFullYear(), hj.getMonth(), 0);
+      const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+      const [st, mp] = await Promise.all([
+        osIds.length ? supabase.from("ordens_servico").select("id, status").in("id", osIds) : Promise.resolve({ data: [] }),
+        supabase.from("equipe_presencas").select("status").eq("colaborador_id", id).gte("data", iso(ini)).lte("data", iso(fim)).range(0, 99),
+      ]);
+      setOsConcluidas(((st.data ?? []) as { status: string }[]).filter((x) => x.status === "concluido" || x.status === "faturada").length);
+      const mpl = (mp.data ?? []) as { status: string }[];
+      setMesSemFalta(mpl.length > 0 && !mpl.some((x) => x.status === "falta"));
       setCarregando(false);
     })();
   }, [supabase, id, dias]);
@@ -64,6 +77,8 @@ export default function FichaCampo({ id, onFechar }: { id: string; onFechar?: ()
   }, {})).sort((a, b) => (b.aberta ? 1 : 0) - (a.aberta ? 1 : 0) || b.ini.localeCompare(a.ini));
   const agora = atual?.ordens_servico ? `${atual.ordens_servico.numero ?? "OS"} · ${atual.ordens_servico.titulo}`
     : mapa?.situacao === "ausente" ? `${AUSENCIA[mapa.ausencia_tipo as TipoAusencia]} até ${formatDate(mapa.ausencia_fim)}` : "Livre na base";
+  const nv = nivel(totalHoras);
+  const meds = medalhas({ osConcluidas, horas: totalHoras, sequencia: mapa?.sequencia ?? 0, epiPendente: !!mapa?.epi_pendente, mesAnteriorSemFalta: mesSemFalta });
   const corDia = (d: string) => {
     const s = pres[d];
     if (s === "presente") return "bg-green-500";
@@ -90,6 +105,30 @@ export default function FichaCampo({ id, onFechar }: { id: string; onFechar?: ()
         <div className="rounded-xl bg-gray-50 p-3"><b className={`block text-2xl ${mapa?.faltas_mes ? "text-red-600" : "text-gray-900"}`}>{mapa?.faltas_mes ?? 0}</b>faltas no mês</div>
         <div className="rounded-xl bg-gray-50 p-3"><b className="block text-2xl text-gray-900">{porOS.length}</b>OS pelo mapa</div>
         <div className="rounded-xl bg-gray-50 p-3"><b className="block text-2xl text-gray-900">{totalHoras.toLocaleString("pt-BR")}h</b>apontadas em OS</div>
+      </div>
+
+      <div className="flex items-center gap-3 rounded-xl bg-brand-50 p-3">
+        <div className="grid h-14 w-14 flex-none place-items-center rounded-full bg-brand-600 text-white">
+          <span className="text-center leading-none"><span className="block text-[10px] uppercase opacity-80">nível</span><b className="text-xl">{nv.numero}</b></span>
+        </div>
+        <div className="min-w-0 flex-1">
+          <p className="font-semibold text-brand-700">{nv.nome}</p>
+          <div className="mt-1 h-2 overflow-hidden rounded-full bg-white"><span className="block h-full rounded-full bg-brand-600 transition-all duration-700" style={{ width: `${nv.progresso * 100}%` }} /></div>
+          <p className="mt-1 text-xs text-gray-500">faltam {nv.faltam.toLocaleString("pt-BR")}h para o próximo nível</p>
+        </div>
+      </div>
+
+      <div>
+        <p className="mb-2 text-sm font-semibold text-gray-700">Medalhas <span className="font-normal text-gray-400">· {meds.filter((m) => m.ganhou).length} de {meds.length} · só reconhecimento</span></p>
+        <div className="grid grid-cols-3 gap-2 sm:grid-cols-5">
+          {meds.map((m) => (
+            <div key={m.id} title={m.dica} className={`rounded-xl border p-2 text-center ${m.ganhou ? "border-brand-100 bg-white" : "border-dashed border-gray-200 opacity-50"}`}>
+              <svg viewBox="0 0 24 24" className={`mx-auto h-8 w-8 ${m.ganhou ? "text-brand-600" : "text-gray-400"}`} fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinejoin="round" strokeLinecap="round"><path d={m.icone} /></svg>
+              <p className="mt-1 text-[11px] font-medium leading-tight text-gray-700">{m.nome}</p>
+              {!m.ganhou && m.progresso > 0 && <div className="mx-auto mt-1 h-1 w-10 overflow-hidden rounded-full bg-gray-100"><span className="block h-full bg-gray-400" style={{ width: `${m.progresso * 100}%` }} /></div>}
+            </div>
+          ))}
+        </div>
       </div>
 
       <div>
