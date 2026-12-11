@@ -27,7 +27,7 @@ export default function EntityForm({
   const campos = entity.fields.filter((f) => !f.hideInForm && !fixedKeys.includes(f.key));
   const [form, setForm] = useState<Record<string, any>>(() => {
     const base: Record<string, any> = {};
-    for (const f of campos) base[f.key] = registro?.[f.key] ?? "";
+    for (const f of campos) base[f.key] = registro?.[f.key] ?? (registro?.id ? "" : f.defaultValue ?? "");
     return base;
   });
   const [erro, setErro] = useState<string | null>(null);

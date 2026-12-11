@@ -60,6 +60,18 @@ export function hojeBR(): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
+// timestamptz → yyyy-mm-dd no fuso do navegador
+export function dataLocal(ts: string): string {
+  const d = new Date(ts);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+// dias corridos de uma passagem (aberta conta até hoje), mínimo 1
+export function diasPassagem(entrada: string, saida: string | null): number {
+  const a = dataLocal(entrada).split("-").map(Number), b = (saida ? dataLocal(saida) : hojeBR()).split("-").map(Number);
+  return Math.max(1, Math.round((Date.UTC(b[0], b[1] - 1, b[2]) - Date.UTC(a[0], a[1] - 1, a[2])) / 864e5) + 1);
+}
+
 // nº do dia na OS (1º dia = dia da entrada)
 export function diaNaOS(entrada: string | null, hoje = hojeBR()): number {
   if (!entrada) return 0;

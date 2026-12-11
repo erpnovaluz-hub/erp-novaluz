@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { osAtrasada, statusOSLabel } from "@/lib/os";
+import FichaCampo from "@/components/os/FichaCampo";
 import { AUSENCIA, diaNaOS, hojeBR, pendenteChamada, type LinhaMapa, type Presenca, type TipoAusencia } from "@/lib/equipe";
 
 // =============================================================================
@@ -42,6 +43,7 @@ export default function MapaEquipe() {
   const [modal, setModal] = useState<null | "fechar" | "ausencia">(null);
   const [aviso, setAviso] = useState<string | null>(null);
   const [verAFazer, setVerAFazer] = useState(false);
+  const [ficha, setFicha] = useState<string | null>(null);
   const avisoT = useRef<ReturnType<typeof setTimeout>>();
 
   const avisar = useCallback((t: string) => {
@@ -187,7 +189,7 @@ export default function MapaEquipe() {
     return (
       <button key={l.colaborador_id} type="button" data-p={l.colaborador_id} draggable={!ocupado}
         onDragStart={(e) => { e.dataTransfer.setData("text/plain", l.colaborador_id); e.dataTransfer.effectAllowed = "move"; }}
-        onClick={(e) => { e.stopPropagation(); setSel(sel === l.colaborador_id ? null : l.colaborador_id); }}
+        onClick={(e) => { e.stopPropagation(); if (sel === l.colaborador_id) { setSel(null); setFicha(l.colaborador_id); } else setSel(l.colaborador_id); }}
         aria-pressed={sel === l.colaborador_id}
         aria-label={`${l.nome}${l.funcao ? `, ${l.funcao}` : ""}${pend ? ", aguardando chamada" : ""}`}
         className={`flex min-h-[44px] cursor-grab items-center gap-2 rounded-full border bg-gray-50 py-1 pl-1 pr-3 text-left active:cursor-grabbing
@@ -360,7 +362,7 @@ export default function MapaEquipe() {
 
       <div className="grid gap-5 lg:grid-cols-[280px_minmax(0,1fr)]">
         <aside className="grid content-start gap-3">
-          <p className="text-xs text-gray-500">Arraste uma pessoa para uma OS, ou toque nela e depois no destino. A bolinha vermelha é EPI pendente.</p>
+          <p className="text-xs text-gray-500">Arraste uma pessoa para uma OS, ou toque nela e depois no destino. Toque de novo na pessoa selecionada para abrir a ficha. A bolinha vermelha é EPI pendente.</p>
           {zona("livre", "Livres na base", livres)}
           {zona("falta", "Faltaram hoje", faltas,
             (l) => `${l.presenca === "atestado" ? "atestado" : "falta"}${l.os_id ? ` · era ${oss.find((o) => o.id === l.os_id)?.numero ?? "OS"}` : ""}`, "border-red-200")}
@@ -414,6 +416,15 @@ export default function MapaEquipe() {
             if (a.inicio <= hoje && a.fim >= hoje && pessoa(a.colaborador_id)?.os_id) await rpc("equipe_mover", { p_colaborador: a.colaborador_id, p_os: null });
             setModal(null); avisar("Ausência lançada"); carregar();
           }} />
+      )}
+
+      {ficha && (
+        <div className="fixed inset-0 z-[60] flex justify-end bg-black/40" onClick={() => setFicha(null)}>
+          <div className="h-full w-full max-w-lg overflow-y-auto bg-white p-4" onClick={(e) => e.stopPropagation()}
+            style={{ paddingBottom: "calc(1rem + env(safe-area-inset-bottom))" }}>
+            <FichaCampo id={ficha} onFechar={() => setFicha(null)} />
+          </div>
+        </div>
       )}
 
       <div role="status" aria-live="polite"
