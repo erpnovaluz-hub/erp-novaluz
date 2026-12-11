@@ -103,6 +103,7 @@ export const GROUPS: GroupDef[] = [
   ] },
   { key: "os", label: "Ordens de Serviço", icon: "🧷", extras: [
     { href: "/os", label: "Ordens de Serviço", icon: "📋" },
+    { href: "/os/mapa", label: "Mapa da equipe", icon: "🗺️" },
     { href: "/os/apontar", label: "Apontar horas", icon: "⏱️" },
     { href: "/os/indicadores", label: "Indicadores de OS", icon: "📈" },
     { href: "/e/obras_servicos", label: "Obras (cadastro)", icon: "🏗️" },

@@ -108,7 +108,7 @@ const ROTAS: [string, Area][] = [
   ["/os", "os"], ["/obras", "os"],
   ["/impacto", "producao"],
   ["/producao/custos", "gerencia"], ["/gerencial", "gerencia"], ["/relatorios", "gerencia"],
-  ["/equipe", "gerencia"], ["/tarefas/automacoes", "gerencia"], ["/tarefas/painel", "gerencia"], ["/os/indicadores", "gerencia"],
+  ["/equipe", "gerencia"], ["/tarefas/automacoes", "gerencia"], ["/tarefas/painel", "gerencia"], ["/os/indicadores", "gerencia"], ["/os/mapa", "gerencia"],
   ["/assistente/fila", "gerencia"],
 ];
 
