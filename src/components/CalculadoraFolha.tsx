@@ -159,7 +159,10 @@ export default function CalculadoraFolha() {
     // Mapa da equipe: sem a 0086 (ou sem permissão) volta vazio e nada muda
     const { data: sugRaw } = await supabase.rpc("equipe_ponto_sugerido", { p_colaborador: colaboradorId, p_competencia: competencia });
     const sug = (sugRaw && typeof sugRaw === "object" ? sugRaw : {}) as Ponto;
-    const salvo = l && l.ponto && Object.keys(l.ponto).length ? (l.ponto as Ponto) : null;
+    // diarista salvo com 0 dias (desmarcou tudo e salvou) é ponto salvo, não "sem ponto":
+    // senão a chamada do Mapa volta a preencher o calendário e diverge do que está na folha
+    const salvoVazio = !!l && ehDiarista && l.ponto != null && Number(l.dias_trabalhados ?? 0) === 0;
+    const salvo = l && l.ponto && (Object.keys(l.ponto).length || salvoVazio) ? (l.ponto as Ponto) : null;
     setPontoMapa(sug); setIgnorarMapa(false);
     if (salvo) { setPonto(salvo); setDoMapa(0); }
     else {
