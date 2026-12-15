@@ -15,6 +15,7 @@ import { AUSENCIA, MARCOS_SEQUENCIA, diaNaOS, hojeBR, pendenteChamada, type Linh
 type OS = { id: string; numero: string | null; titulo: string; cliente_id: string | null; status: string; prazo: string | null; motivo_pausa: string | null };
 type Resumo = { os_id: string; atividades: number; atividades_concluidas: number; progresso_pct: number; horas_apontadas: number };
 type Desfazer = { tipo: "mover"; colab: string; de: string | null } | { tipo: "marcar"; colab: string; antes: Presenca | null };
+type HoraFechamento = { os_id: string; colaborador_id: string; horas: number };
 type Destino = string | "livre" | "falta";
 
 const CORES = ["#1e40af", "#0891b2", "#c2410c", "#7c3aed", "#475569", "#be185d", "#047857", "#b45309"];
@@ -22,6 +23,7 @@ const corDe = (s: string | null) => CORES[[...(s ?? "")].reduce((a, c) => a + c.
 const iniciais = (n: string) => n.split(/\s+/).filter(Boolean).map((p) => p[0]).slice(0, 2).join("").toUpperCase();
 const primeiro = (n: string) => n.split(/\s+/)[0];
 const ddmm = (d: string | null) => (d ? `${d.slice(8, 10)}/${d.slice(5, 7)}` : "");
+const semAcento = (t: string) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 const semMovimento = () => typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 export default function MapaEquipe() {
@@ -36,9 +38,14 @@ export default function MapaEquipe() {
   const [carregando, setCarregando] = useState(true);
   const [ocupado, setOcupado] = useState(false);
   const [erro, setErro] = useState<string | null>(null);
-  const [sel, setSel] = useState<string | null>(null);
+  const [sel, setSel] = useState<string[]>([]);            // seleção (uma ou várias pessoas)
+  const [busca, setBusca] = useState("");
+  const [moverPara, setMoverPara] = useState(false);
+  const [faltaLote, setFaltaLote] = useState<string[]>([]);   // escolhendo falta × atestado fora da chamada
+  const [jaApontado, setJaApontado] = useState<Record<string, number>>({});
+  const buscaRef = useRef<HTMLInputElement>(null);
   const [sobre, setSobre] = useState<string | null>(null);
-  const [pilha, setPilha] = useState<Desfazer[]>([]);
+  const [pilha, setPilha] = useState<Desfazer[][]>([]);   // cada ação (mesmo em lote) desfaz de uma vez
   const [faltaDe, setFaltaDe] = useState<string | null>(null);      // quem está escolhendo falta × atestado
   const [modal, setModal] = useState<null | "fechar" | "ausencia">(null);
   const [aviso, setAviso] = useState<string | null>(null);
@@ -50,7 +57,9 @@ export default function MapaEquipe() {
     setAviso(t); clearTimeout(avisoT.current); avisoT.current = setTimeout(() => setAviso(null), 2800);
   }, []);
 
+  const versao = useRef(0);
   const carregar = useCallback(async () => {
+    const v = ++versao.current;   // só a leitura mais recente vale (ações rápidas em sequência)
     const [m, o, d] = await Promise.all([
       supabase.rpc("equipe_mapa", { p_data: hoje }),
       supabase.from("ordens_servico").select("id, numero, titulo, cliente_id, status, prazo, motivo_pausa")
@@ -66,6 +75,7 @@ export default function MapaEquipe() {
       cli.length ? supabase.from("clientes").select("id, nome").in("id", cli) : Promise.resolve({ data: [] }),
       ids.length ? supabase.from("os_checklist").select("os_id, feito").in("os_id", ids).range(0, 9999) : Promise.resolve({ data: [] }),
     ]);
+    if (v !== versao.current) return;
     const ck: Record<string, [number, number]> = {};
     for (const x of (k.data ?? []) as { os_id: string; feito: boolean }[]) {
       const v = ck[x.os_id] ?? [0, 0]; ck[x.os_id] = [v[0] + (x.feito ? 1 : 0), v[1] + 1];
@@ -110,6 +120,7 @@ export default function MapaEquipe() {
   const emCampo = oss.filter((o) => o.status !== "a_fazer");
   const aFazer = oss.filter((o) => o.status === "a_fazer");
   const pessoa = (id: string) => linhas.find((l) => l.colaborador_id === id);
+  const achados = new Set(busca.trim() ? linhas.filter((l) => semAcento(`${l.nome} ${l.funcao ?? ""}`).includes(semAcento(busca.trim()))).map((l) => l.colaborador_id) : []);
 
   // ---- ações ---------------------------------------------------------------------------
   async function rpc(nome: string, args: Record<string, unknown>) {
@@ -120,11 +131,16 @@ export default function MapaEquipe() {
     return true;
   }
 
+  // muda a tela na hora (otimista); o banco confirma e a leitura seguinte corrige se precisar
+  const ajustar = (ids: string[], f: (l: LinhaMapa) => LinhaMapa) =>
+    setLinhas((ls) => ls.map((l) => (ids.includes(l.colaborador_id) ? f(l) : l)));
+
   async function marcar(colab: string, status: Presenca | null, guardar = true) {
-    const antes = pessoa(colab)?.presenca ?? null;
-    if (!(await rpc("equipe_marcar", { p_colaborador: colab, p_status: status, p_data: hoje }))) return false;
-    if (guardar) setPilha((p) => [...p, { tipo: "marcar", colab, antes }]);
     const l = pessoa(colab);
+    const antes = l?.presenca ?? null;
+    ajustar([colab], (x) => ({ ...x, presenca: status }));
+    if (!(await rpc("equipe_marcar", { p_colaborador: colab, p_status: status, p_data: hoje }))) { carregar(); return false; }
+    if (guardar) setPilha((p) => [...p, [{ tipo: "marcar", colab, antes }]]);
     if (l && status === "presente") {
       // a chamada de hoje ainda não contava: com ela a sequência vira +1
       const seq = l.presenca === "presente" ? l.sequencia : l.sequencia + 1;
@@ -133,44 +149,118 @@ export default function MapaEquipe() {
     }
     if (l && status === "falta") avisar(`${primeiro(l.nome)} marcado com falta`);
     if (l && status === "atestado") avisar(`${primeiro(l.nome)} com atestado`);
-    await carregar();
+    carregar();
     return true;
   }
 
-  async function mover(colab: string, destino: Destino) {
-    const l = pessoa(colab); if (!l) return;
-    setSel(null);
-    if (destino === "falta") { if (!faltou(l)) setFaltaDe(colab); return; }
+  async function marcarLote(ids: string[], status: Presenca) {
+    const antes = ids.map((c) => ({ tipo: "marcar" as const, colab: c, antes: pessoa(c)?.presenca ?? null }));
+    ajustar(ids, (x) => ({ ...x, presenca: status }));
+    const feitos: Desfazer[] = [];
+    for (const [i, c] of ids.entries()) {
+      if (!(await rpc("equipe_marcar", { p_colaborador: c, p_status: status, p_data: hoje }))) break;
+      feitos.push(antes[i]);
+    }
+    if (feitos.length) setPilha((p) => [...p, feitos]);
+    if (feitos.length === ids.length) avisar(`${ids.length} pessoa(s) com ${status === "atestado" ? "atestado" : "falta"}`);
+    carregar();
+  }
+
+  // move uma pessoa sem recarregar; devolve o que desfaz (vazio se nada mudou, null se deu erro)
+  async function moverUm(l: LinhaMapa, os: string | null): Promise<Desfazer[] | null> {
+    const colab = l.colaborador_id;
+    const des: Desfazer[] = [];
+    if (faltou(l)) {   // quem faltou e volta para o mapa passa a presente
+      if (!(await rpc("equipe_marcar", { p_colaborador: colab, p_status: "presente", p_data: hoje }))) return null;
+      des.push({ tipo: "marcar", colab, antes: l.presenca });
+    }
+    if ((l.os_id ?? null) === os) return des;
+    if (!(await rpc("equipe_mover", { p_colaborador: colab, p_os: os }))) return des.length ? des : null;
+    des.push({ tipo: "mover", colab, de: l.os_id });
+    return des;
+  }
+
+  async function mover(ids: string[], destino: Destino) {
+    setSel([]); setMoverPara(false);
+    const ls = ids.map(pessoa).filter(Boolean) as LinhaMapa[];   // foto de antes (a tela muda já)
+    if (!ls.length) return;
+    if (destino === "falta") { const f = ls.filter((l) => !faltou(l)).map((l) => l.colaborador_id); if (f.length) setFaltaLote(f); return; }
     if (fechadoEm) { setErro("O dia já foi fechado. Reabra para mexer na equipe."); return; }
-    // quem faltou e volta para o mapa passa a presente
-    if (faltou(l) && !(await marcar(colab, "presente"))) return;
     const os = destino === "livre" ? null : destino;
-    if ((l.os_id ?? null) === os) { if (faltou(l)) await carregar(); return; }
-    if (!(await rpc("equipe_mover", { p_colaborador: colab, p_os: os }))) return;
-    setPilha((p) => [...p, { tipo: "mover", colab, de: l.os_id }]);
+    const agora = new Date().toISOString();
+    ajustar(ls.map((l) => l.colaborador_id), (x) => ({
+      ...x, presenca: faltou(x) ? "presente" : x.presenca,
+      ...((x.os_id ?? null) === os ? {} : { os_id: os, situacao: os ? "os" : "livre", desde: os ? agora : null }),
+    }));
+    const lote: Desfazer[] = [];
+    for (const l of ls) {
+      const d = await moverUm(l, os);
+      if (d === null) break;
+      lote.push(...d);
+    }
+    if (lote.length) setPilha((p) => [...p, lote]);
     const o = oss.find((x) => x.id === os);
     if (o?.status === "a_fazer") avisar(`${o.numero ?? "OS"} começou hoje`);
-    await carregar();
+    else if (ls.length > 1) avisar(`${ls.length} pessoas movidas para ${o ? o.numero ?? "a OS" : "a base"}`);
+    carregar();
   }
 
   async function desfazer() {
-    const u = pilha[pilha.length - 1]; if (!u) return;
-    const ok = u.tipo === "mover"
-      ? await rpc("equipe_mover", { p_colaborador: u.colab, p_os: u.de })
-      : await rpc("equipe_marcar", { p_colaborador: u.colab, p_status: u.antes, p_data: hoje });
-    if (ok) { setPilha((p) => p.slice(0, -1)); await carregar(); }
+    const grupo = pilha[pilha.length - 1]; if (!grupo) return;
+    let ok = true;
+    for (const u of [...grupo].reverse()) {
+      ok = u.tipo === "mover"
+        ? await rpc("equipe_mover", { p_colaborador: u.colab, p_os: u.de })
+        : await rpc("equipe_marcar", { p_colaborador: u.colab, p_status: u.antes, p_data: hoje });
+      if (!ok) break;
+    }
+    if (ok) { setPilha((p) => p.slice(0, -1)); avisar(grupo.length > 1 ? `Desfeito (${grupo.length} mudanças)` : "Desfeito"); }
+    carregar();
   }
 
   async function todosPresentes() {
     const marcos = pendentes.filter((l) => MARCOS_SEQUENCIA.includes(l.sequencia + 1));
-    if (!(await rpc("equipe_marcar_todos", { p_data: hoje }))) return;
-    setPilha([]);
-    const semFalta = !faltas.length;
+    const ids = pendentes.map((l) => l.colaborador_id);
+    ajustar(ids, (x) => ({ ...x, presenca: "presente" }));
     pendAnt.current = 0;   // a comemoração da chamada completa fica aqui
-    await carregar();
+    if (!(await rpc("equipe_marcar_todos", { p_data: hoje }))) { carregar(); return; }
+    setPilha((p) => [...p, ids.map((c) => ({ tipo: "marcar" as const, colab: c, antes: null }))]);
+    const semFalta = !faltas.length;
     avisar(marcos.length ? `Marco de presença: ${marcos.map((l) => `${primeiro(l.nome)} (${l.sequencia + 1} dias)`).join(", ")}`
-      : semFalta ? "Chamada completa · equipe inteira presente" : "Chamada completa");
+      : semFalta ? "Chamada completa · equipe inteira presente" : `Chamada completa · ${faltas.length} ausência(s)`);
     if (semFalta || marcos.length) festa();
+    carregar();
+  }
+
+  async function abrirFechar() {
+    const ids = emCampo.map((o) => o.id);
+    const { data } = ids.length
+      ? await supabase.from("os_apontamentos").select("os_id, colaborador_id, horas").eq("data", hoje).in("os_id", ids).range(0, 1999)
+      : { data: [] };
+    const j: Record<string, number> = {};
+    for (const a of (data ?? []) as { os_id: string; colaborador_id: string; horas: number }[]) {
+      const k = `${a.os_id}|${a.colaborador_id}`; j[k] = (j[k] ?? 0) + Number(a.horas);
+    }
+    setErro(null); setJaApontado(j); setModal("fechar");
+  }
+
+  async function fecharDia(itens: HoraFechamento[]) {
+    if (itens.length) {
+      setOcupado(true); setErro(null);
+      const { error } = await supabase.from("os_apontamentos").insert(itens.map((i) => ({
+        ...i, data: hoje, tipo: "normal", observacao: "Fechamento do mapa da equipe",
+      })));
+      setOcupado(false);
+      if (error) { setErro(`As horas não foram lançadas: ${error.message}`); return; }
+    }
+    if (!(await rpc("equipe_fechar_dia", { p_data: hoje }))) {
+      if (itens.length) { setErro("As horas foram lançadas, mas o dia não fechou. Feche de novo desmarcando \"Lançar as horas\"."); await abrirFechar(); }
+      return;
+    }
+    const total = itens.reduce((s, i) => s + i.horas, 0);
+    setModal(null); setPilha([]); festa();
+    avisar(total ? `Dia fechado · ${total.toLocaleString("pt-BR")}h lançadas` : "Dia fechado");
+    carregar();
   }
 
   // chamada fechou sozinha (último marcado) → comemora se ninguém faltou
@@ -184,24 +274,52 @@ export default function MapaEquipe() {
     pendAnt.current = pendentes.length;
   }, [pendentes.length, faltas.length, carregando, fechadoEm, avisar]);
 
+  // ---- teclado (computador) ----------------------------------------------------------
+  const teclas = useRef<(e: KeyboardEvent) => void>(() => {});
+  teclas.current = (e: KeyboardEvent) => {
+    const t = e.target as HTMLElement;
+    if (t.closest("input,textarea,select,[contenteditable]")) { if (e.key === "Escape" && t === buscaRef.current) { setBusca(""); t.blur(); } return; }
+    if (modal || ficha || moverPara || faltaLote.length || ocupado) return;
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") { e.preventDefault(); desfazer(); return; }
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    const k = e.key.toLowerCase();
+    if (k === "escape") { setSel([]); setFaltaDe(null); return; }
+    if (k === "/") { e.preventDefault(); buscaRef.current?.focus(); return; }
+    if (k === "m" && sel.length) { setMoverPara(true); return; }
+    if (fase !== "chamada") return;
+    const atual = pendentes[0]; if (!atual) return;
+    if (k === "p") marcar(atual.colaborador_id, "presente");
+    else if (k === "f") { setFaltaDe(null); marcar(atual.colaborador_id, "falta"); }
+    else if (k === "a") { setFaltaDe(null); marcar(atual.colaborador_id, "atestado"); }
+    else if (k === "t") todosPresentes();
+  };
+  useEffect(() => {
+    const f = (e: KeyboardEvent) => teclas.current(e);
+    window.addEventListener("keydown", f);
+    return () => window.removeEventListener("keydown", f);
+  }, []);
+
   // ---- arrastar e soltar + tocar ------------------------------------------------------
   const alvo = (destino: Destino) => ({
     onDragOver: (e: React.DragEvent) => { e.preventDefault(); setSobre(destino); },
     onDragLeave: (e: React.DragEvent) => { if (!(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node)) setSobre(null); },
-    onDrop: (e: React.DragEvent) => { e.preventDefault(); setSobre(null); const id = e.dataTransfer.getData("text/plain"); if (id) mover(id, destino); },
-    onClick: (e: React.MouseEvent) => { if (sel && !(e.target as HTMLElement).closest("a,button")) mover(sel, destino); },
+    onDrop: (e: React.DragEvent) => { e.preventDefault(); setSobre(null); const ids = e.dataTransfer.getData("text/plain").split(",").filter(Boolean); if (ids.length) mover(ids, destino); },
+    onClick: (e: React.MouseEvent) => { if (sel.length && !(e.target as HTMLElement).closest("a,button")) { e.stopPropagation(); mover(sel, destino); } },
   });
 
   function avatar(l: LinhaMapa, sub?: string) {
     const pend = fase === "chamada" && pendenteChamada(l);
+    const marcado = sel.includes(l.colaborador_id);
+    const apagado = !!busca.trim() && !achados.has(l.colaborador_id);
     return (
       <button key={l.colaborador_id} type="button" data-p={l.colaborador_id} draggable={!ocupado}
-        onDragStart={(e) => { e.dataTransfer.setData("text/plain", l.colaborador_id); e.dataTransfer.effectAllowed = "move"; }}
-        onClick={(e) => { e.stopPropagation(); if (sel === l.colaborador_id) { setSel(null); setFicha(l.colaborador_id); } else setSel(l.colaborador_id); }}
-        aria-pressed={sel === l.colaborador_id}
+        onDragStart={(e) => { e.dataTransfer.setData("text/plain", marcado && sel.length > 1 ? sel.join(",") : l.colaborador_id); e.dataTransfer.effectAllowed = "move"; }}
+        onClick={(e) => { e.stopPropagation(); setSel((s) => (s.includes(l.colaborador_id) ? s.filter((x) => x !== l.colaborador_id) : [...s, l.colaborador_id])); }}
+        onDoubleClick={(e) => { e.stopPropagation(); setSel([]); setFicha(l.colaborador_id); }}
+        aria-pressed={marcado}
         aria-label={`${l.nome}${l.funcao ? `, ${l.funcao}` : ""}${pend ? ", aguardando chamada" : ""}`}
-        className={`flex min-h-[44px] cursor-grab items-center gap-2 rounded-full border bg-gray-50 py-1 pl-1 pr-3 text-left active:cursor-grabbing
-          ${sel === l.colaborador_id ? "border-brand-600 ring-4 ring-brand-100" : "border-gray-200"} ${pend ? "border-dashed opacity-60" : ""}`}>
+        className={`flex min-h-[44px] cursor-grab items-center gap-2 rounded-full border bg-gray-50 py-1 pl-1 pr-3 text-left transition-opacity active:cursor-grabbing
+          ${marcado ? "border-brand-600 bg-brand-50 ring-4 ring-brand-100" : "border-gray-200"} ${pend ? "border-dashed opacity-60" : ""} ${apagado ? "opacity-25" : ""}`}>
         <span className={`relative grid h-9 w-9 flex-none place-items-center rounded-full text-xs font-bold text-white ${pend ? "grayscale" : ""}`} style={{ background: corDe(l.funcao) }}>
           {iniciais(l.nome)}
           {l.epi_pendente && <span title="EPI pendente" className="absolute -right-0.5 -top-0.5 h-3 w-3 rounded-full border-2 border-white bg-red-600" />}
@@ -236,7 +354,7 @@ export default function MapaEquipe() {
     ].filter(Boolean);
     const chip = o.status === "pausada" ? "bg-amber-100 text-amber-800" : o.status === "a_fazer" ? "bg-gray-100 text-gray-600" : "bg-brand-50 text-brand-700";
     return (
-      <article key={o.id} {...alvo(o.id)} className={`card grid content-start gap-3 p-4 transition ${o.status === "pausada" ? "border-dashed" : ""} ${sobre === o.id ? "border-brand-600 bg-brand-50" : ""} ${sel ? "cursor-pointer" : ""}`}>
+      <article key={o.id} {...alvo(o.id)} className={`card grid content-start gap-3 p-4 transition ${o.status === "pausada" ? "border-dashed" : ""} ${sobre === o.id ? "border-brand-600 bg-brand-50" : ""} ${sel.length ? "cursor-pointer hover:border-brand-600" : ""}`}>
         <div className="flex items-start justify-between gap-2">
           <Link href={`/os/${o.id}`} className="min-w-0 hover:underline">
             <span className="text-xs font-medium text-gray-500">{o.numero ?? "s/ nº"}</span>
@@ -257,6 +375,10 @@ export default function MapaEquipe() {
             </div>
           </div>
         )}
+        {eq.length > 1 && !sel.length && (
+          <button type="button" className="-mb-1 justify-self-start text-xs font-medium text-brand-700 hover:underline"
+            onClick={(e) => { e.stopPropagation(); setSel(eq.map((l) => l.colaborador_id)); }}>Selecionar equipe ({eq.length})</button>
+        )}
         <div className="flex flex-wrap gap-2">
           {eq.length ? eq.map((l) => avatar(l, `${diaNaOS(l.desde, hoje)}º dia na OS`))
             : <p className="w-full rounded-lg border border-dashed border-gray-200 p-3 text-center text-xs text-gray-400">Sem equipe — solte alguém aqui</p>}
@@ -266,6 +388,10 @@ export default function MapaEquipe() {
       </article>
     );
   }
+
+  // todos os selecionados na mesma OS (ou todos livres) → marca "já está aqui" no Mover para
+  const locais = new Set(sel.map((c) => pessoa(c)?.os_id ?? null));
+  const osComum = locais.size === 1 ? [...locais][0] : undefined;
 
   if (carregando) return <p className="py-10 text-center text-sm text-gray-400">Carregando…</p>;
 
@@ -279,7 +405,7 @@ export default function MapaEquipe() {
   ];
 
   return (
-    <div ref={raiz} className="space-y-4" onClick={() => sel && setSel(null)}>
+    <div ref={raiz} className="space-y-4" onClick={() => sel.length && setSel([])}>
       {/* topo */}
       <section className="-mx-3 -mt-3 bg-brand-600 px-3 pt-5 text-white sm:-mx-4 sm:-mt-4 sm:px-4 md:-mx-6 md:-mt-6 md:px-6">
         <div className="flex flex-wrap items-end justify-between gap-3">
@@ -290,7 +416,7 @@ export default function MapaEquipe() {
           <div className="flex flex-wrap gap-2">
             <button className="min-h-[44px] rounded-lg border border-white/35 bg-white/15 px-3.5 text-sm disabled:opacity-40" disabled={!pilha.length || ocupado} onClick={(e) => { e.stopPropagation(); desfazer(); }}>Desfazer</button>
             <button className="min-h-[44px] rounded-lg border border-white/35 bg-white/15 px-3.5 text-sm" onClick={(e) => { e.stopPropagation(); setModal("ausencia"); }}>Lançar ausência</button>
-            {fase === "dia" && <button className="min-h-[44px] rounded-lg bg-white px-4 text-sm font-semibold text-brand-700" onClick={(e) => { e.stopPropagation(); setModal("fechar"); }}>Fechar o dia</button>}
+            {fase === "dia" && <button className="min-h-[44px] rounded-lg bg-white px-4 text-sm font-semibold text-brand-700" onClick={(e) => { e.stopPropagation(); abrirFechar(); }}>Fechar o dia</button>}
           </div>
         </div>
         <div className="mt-4 flex flex-wrap gap-1.5 text-xs">
@@ -317,18 +443,24 @@ export default function MapaEquipe() {
             <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="text-lg font-semibold text-gray-900">Chamada da manhã</h2>
-                <p className="text-sm text-gray-500">Faltam {pendentes.length} de {chamaveis.length}. Cada um aparece onde estava ontem.</p>
+                <p className="text-sm text-gray-500">Faltam {pendentes.length} de {chamaveis.length}. Toque na pessoa para marcar presente; marque primeiro quem faltou e depois os outros de uma vez.</p>
+                <p className="hidden text-xs text-gray-400 md:block">Teclado: <kbd>P</kbd> presente · <kbd>F</kbd> falta · <kbd>A</kbd> atestado (para o primeiro da lista) · <kbd>T</kbd> todos · <kbd>Ctrl+Z</kbd> desfaz</p>
               </div>
               <div className="h-2.5 w-56 max-w-full overflow-hidden rounded-full bg-gray-100">
                 <span className="block h-full rounded-full bg-green-600 transition-all duration-500" style={{ width: `${chamaveis.length ? ((chamaveis.length - pendentes.length) / chamaveis.length) * 100 : 0}%` }} />
               </div>
-              <button className="btn-ghost min-h-[44px] ring-1 ring-gray-200" disabled={ocupado} onClick={todosPresentes}>Marcar todos presentes</button>
+              <button className="btn-primary min-h-[44px]" disabled={ocupado} onClick={todosPresentes}>
+                {pendentes.length < chamaveis.length ? `Os outros ${pendentes.length} presentes` : "Marcar todos presentes"}
+              </button>
             </div>
             <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
-              {pendentes.map((l) => {
+              {pendentes.map((l, i) => {
                 const o = oss.find((x) => x.id === l.os_id);
                 return (
-                  <div key={l.colaborador_id} className="flex items-center gap-2.5 rounded-xl border border-gray-200 bg-gray-50 py-2 pl-2.5 pr-2">
+                  <div key={l.colaborador_id}
+                    onClick={(e) => { if (!ocupado && faltaDe !== l.colaborador_id && !(e.target as HTMLElement).closest("button")) marcar(l.colaborador_id, "presente"); }}
+                    className={`flex cursor-pointer items-center gap-2.5 rounded-xl border bg-gray-50 py-2 pl-2.5 pr-2 transition hover:border-green-400 hover:bg-green-50
+                      ${i === 0 ? "border-brand-600 md:ring-2 md:ring-brand-100" : "border-gray-200"}`}>
                     <span className="grid h-9 w-9 flex-none place-items-center rounded-full text-xs font-bold text-white" style={{ background: corDe(l.funcao) }}>{iniciais(l.nome)}</span>
                     <div className="min-w-0 flex-1 leading-tight">
                       <p className="truncate text-sm font-medium text-gray-800">{l.nome}</p>
@@ -352,7 +484,7 @@ export default function MapaEquipe() {
           </>
         ) : fase === "fechado" ? (
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <p className="text-sm text-gray-700"><b>Dia fechado.</b> Confira as horas em <Link className="text-brand-700 underline" href="/os/apontar">Apontar horas</Link>. Amanhã a chamada começa com esta mesma equipe.</p>
+            <p className="text-sm text-gray-700"><b>Dia fechado.</b> Para corrigir alguma hora, use <Link className="text-brand-700 underline" href="/os/apontar">Apontar horas</Link>. Amanhã a chamada começa com esta mesma equipe.</p>
             <button className="btn-ghost ring-1 ring-gray-200" disabled={ocupado} onClick={async () => { if (await rpc("equipe_reabrir_dia", { p_data: hoje })) carregar(); }}>Reabrir o dia</button>
           </div>
         ) : (
@@ -361,16 +493,27 @@ export default function MapaEquipe() {
       </section>
 
       {/* falta escolhida pelo arrastar */}
-      {faltaDe && !pendentes.some((l) => l.colaborador_id === faltaDe) && (
-        <Escolha titulo={`${pessoa(faltaDe)?.nome ?? ""} faltou hoje`} onFechar={() => setFaltaDe(null)}>
-          <button className="btn min-h-[44px] bg-red-100 text-red-700" onClick={() => { const c = faltaDe; setFaltaDe(null); marcar(c, "falta"); }}>Sem justificativa</button>
-          <button className="btn min-h-[44px] bg-amber-100 text-amber-800" onClick={() => { const c = faltaDe; setFaltaDe(null); marcar(c, "atestado"); }}>Atestado</button>
+      {faltaLote.length > 0 && (
+        <Escolha titulo={faltaLote.length === 1 ? `${pessoa(faltaLote[0])?.nome ?? ""} faltou hoje` : `${faltaLote.length} pessoas faltaram hoje`} onFechar={() => setFaltaLote([])}>
+          <button className="btn min-h-[44px] bg-red-100 text-red-700" onClick={() => { const c = faltaLote; setFaltaLote([]); if (c.length === 1) marcar(c[0], "falta"); else marcarLote(c, "falta"); }}>Sem justificativa</button>
+          <button className="btn min-h-[44px] bg-amber-100 text-amber-800" onClick={() => { const c = faltaLote; setFaltaLote([]); if (c.length === 1) marcar(c[0], "atestado"); else marcarLote(c, "atestado"); }}>Atestado</button>
         </Escolha>
+      )}
+
+      {moverPara && sel.length > 0 && (
+        <MoverPara qtd={sel.length} oss={emCampo} aFazer={aFazer} naOS={(id) => naOS(id).length} atual={osComum}
+          onEscolher={(d) => mover(sel, d)} onFechar={() => setMoverPara(false)} />
       )}
 
       <div className="grid gap-5 lg:grid-cols-[280px_minmax(0,1fr)]">
         <aside className="grid content-start gap-3">
-          <p className="text-xs text-gray-500">Arraste uma pessoa para uma OS, ou toque nela e depois no destino. Toque de novo na pessoa selecionada para abrir a ficha. A bolinha vermelha é EPI pendente.</p>
+          <div onClick={(e) => e.stopPropagation()}>
+            <input ref={buscaRef} type="search" className="inp" placeholder="Buscar pessoa ou função  ( / )" value={busca}
+              onChange={(e) => setBusca(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter" && achados.size) { setSel([...achados]); setBusca(""); (e.target as HTMLInputElement).blur(); } }} />
+            {busca.trim() && <p className="mt-1 text-xs text-gray-500">{achados.size ? `${achados.size} encontrada(s) · Enter seleciona` : "ninguém com esse nome"}</p>}
+          </div>
+          <p className="text-xs text-gray-500">Toque nas pessoas (uma ou várias) e depois no destino, ou arraste. Dois toques abrem a ficha. A bolinha vermelha é EPI pendente.</p>
           {zona("livre", "Livres na base", livres)}
           {zona("falta", "Faltaram hoje", faltas,
             (l) => `${l.presenca === "atestado" ? "atestado" : "falta"}${l.os_id ? ` · era ${oss.find((o) => o.id === l.os_id)?.numero ?? "OS"}` : ""}`, "border-red-200")}
@@ -407,11 +550,8 @@ export default function MapaEquipe() {
       </div>
 
       {modal === "fechar" && (
-        <FecharDia oss={emCampo} naOS={naOS} faltas={faltas} ocupado={ocupado} onFechar={() => setModal(null)}
-          onConfirmar={async () => {
-            if (!(await rpc("equipe_fechar_dia", { p_data: hoje }))) return;
-            setModal(null); setPilha([]); festa(); avisar("Dia fechado · confira as horas em Apontar horas"); carregar();
-          }} />
+        <FecharDia oss={emCampo} naOS={naOS} faltas={faltas} jaApontado={jaApontado} ocupado={ocupado} erro={erro}
+          onFechar={() => setModal(null)} onConfirmar={fecharDia} />
       )}
       {modal === "ausencia" && (
         <NovaAusencia linhas={linhas} hoje={hoje} onFechar={() => setModal(null)}
@@ -435,8 +575,23 @@ export default function MapaEquipe() {
         </div>
       )}
 
+      {sel.length > 0 && !moverPara && (
+        <div className="fixed inset-x-0 bottom-0 z-[65] border-t border-gray-200 bg-white/95 px-3 py-2.5 shadow-[0_-4px_16px_rgba(0,0,0,.08)] backdrop-blur"
+          style={{ paddingBottom: "calc(.625rem + env(safe-area-inset-bottom))" }} onClick={(e) => e.stopPropagation()}>
+          <div className="mx-auto flex max-w-5xl flex-wrap items-center gap-2">
+            <p className="min-w-0 flex-1 truncate text-sm text-gray-700">
+              <b>{sel.length}</b> selecionada(s): {sel.map((c) => primeiro(pessoa(c)?.nome ?? "")).join(", ")}
+              <span className="hidden text-gray-400 md:inline"> · toque no destino ou <kbd>M</kbd></span>
+            </p>
+            {sel.length === 1 && <button className="btn-ghost min-h-[44px] ring-1 ring-gray-200" onClick={() => { setFicha(sel[0]); setSel([]); }}>Ficha</button>}
+            <button className="btn-ghost min-h-[44px] ring-1 ring-gray-200" onClick={() => setSel([])}>Limpar</button>
+            <button className="btn-primary min-h-[44px]" disabled={ocupado} onClick={() => setMoverPara(true)}>Mover para…</button>
+          </div>
+        </div>
+      )}
+
       <div role="status" aria-live="polite"
-        className={`pointer-events-none fixed bottom-6 left-1/2 z-[70] max-w-[90vw] -translate-x-1/2 rounded-xl bg-gray-900 px-4 py-3 text-sm font-medium text-white shadow-lg transition-all duration-300 ${aviso ? "translate-y-0 opacity-100" : "translate-y-6 opacity-0"}`}>
+        className={`pointer-events-none fixed ${sel.length ? "bottom-24" : "bottom-6"} left-1/2 z-[70] max-w-[90vw] -translate-x-1/2 rounded-xl bg-gray-900 px-4 py-3 text-sm font-medium text-white shadow-lg transition-all duration-300 ${aviso ? "translate-y-0 opacity-100" : "translate-y-6 opacity-0"}`}>
         {aviso}
       </div>
     </div>
@@ -457,15 +612,54 @@ function Escolha({ titulo, onFechar, children }: { titulo: string; onFechar: () 
   );
 }
 
-function FecharDia({ oss, naOS, faltas, ocupado, onFechar, onConfirmar }: {
-  oss: OS[]; naOS: (id: string) => LinhaMapa[]; faltas: LinhaMapa[]; ocupado: boolean; onFechar: () => void; onConfirmar: () => void;
+function MoverPara({ qtd, oss, aFazer, naOS, atual, onEscolher, onFechar }: {
+  qtd: number; oss: OS[]; aFazer: OS[]; naOS: (id: string) => number; atual: string | null | undefined;
+  onEscolher: (d: Destino) => void; onFechar: () => void;
+}) {
+  const item = (d: Destino, titulo: string, sub: string, aqui = false) => (
+    <button key={d} type="button" disabled={aqui} onClick={() => onEscolher(d)}
+      className="flex min-h-[48px] w-full items-center justify-between gap-3 rounded-xl border border-gray-200 px-3 py-2 text-left hover:border-brand-600 hover:bg-brand-50 disabled:opacity-40">
+      <span className="min-w-0"><span className="block truncate font-medium text-gray-900">{titulo}</span><span className="block truncate text-xs text-gray-500">{sub}</span></span>
+      {aqui && <span className="whitespace-nowrap text-xs text-gray-400">já está aqui</span>}
+    </button>
+  );
+  return (
+    <div className="fixed inset-0 z-[66] flex items-end justify-center bg-black/40 sm:items-center" onClick={onFechar}>
+      <div className="max-h-[85vh] w-full max-w-md overflow-y-auto rounded-t-2xl bg-white p-4 sm:rounded-2xl" onClick={(e) => e.stopPropagation()}
+        style={{ paddingBottom: "calc(1rem + env(safe-area-inset-bottom))" }}>
+        <p className="mb-3 font-semibold text-gray-900">Mover {qtd === 1 ? "1 pessoa" : `${qtd} pessoas`} para…</p>
+        <div className="space-y-2">
+          {oss.map((o) => item(o.id, `${o.numero ?? "OS"} · ${o.titulo}`, `${naOS(o.id)} na equipe · ${statusOSLabel(o.status)}`, atual === o.id))}
+          {aFazer.length > 0 && <p className="pt-2 text-xs font-semibold uppercase text-gray-400">Aprovadas (começam hoje)</p>}
+          {aFazer.map((o) => item(o.id, `${o.numero ?? "OS"} · ${o.titulo}`, "passa para em execução"))}
+          <p className="pt-2 text-xs font-semibold uppercase text-gray-400">Outros</p>
+          {item("livre", "Livres na base", "sem OS hoje", atual === null)}
+          {item("falta", "Faltou hoje", "escolhe falta ou atestado")}
+        </div>
+        <button className="btn-ghost mt-3 w-full" onClick={onFechar}>Cancelar</button>
+      </div>
+    </div>
+  );
+}
+
+function FecharDia({ oss, naOS, faltas, jaApontado, ocupado, erro, onFechar, onConfirmar }: {
+  oss: OS[]; naOS: (id: string) => LinhaMapa[]; faltas: LinhaMapa[]; jaApontado: Record<string, number>;
+  ocupado: boolean; erro: string | null; onFechar: () => void; onConfirmar: (itens: HoraFechamento[]) => void;
 }) {
   const com = oss.filter((o) => naOS(o.id).length);
   const pessoas = com.reduce((s, o) => s + naOS(o.id).length, 0);
+  // quem já tem hora apontada hoje nesta OS começa em 0 (não lança em dobro)
+  const [horas, setHoras] = useState<Record<string, number>>(() => Object.fromEntries(
+    com.flatMap((o) => naOS(o.id).map((l) => { const k = `${o.id}|${l.colaborador_id}`; return [k, jaApontado[k] ? 0 : 8]; }))));
+  const [lancar, setLancar] = useState(true);
+  const por = (k: string, h: number) => setHoras((x) => ({ ...x, [k]: Math.min(24, Math.max(0, Math.round(h * 2) / 2)) }));
+  const itens: HoraFechamento[] = Object.entries(horas).filter(([, h]) => h > 0)
+    .map(([k, h]) => { const [os_id, colaborador_id] = k.split("|"); return { os_id, colaborador_id, horas: h }; });
+  const total = itens.reduce((s, i) => s + i.horas, 0);
   return (
     <div className="fixed inset-0 z-[60] flex items-end justify-center bg-black/40 sm:items-center" onClick={onFechar}>
-      <div className="max-h-[88vh] w-full max-w-lg overflow-y-auto rounded-t-2xl bg-white sm:rounded-2xl" onClick={(e) => e.stopPropagation()}>
-        <div className="sticky top-0 bg-brand-600 px-5 py-4 text-white">
+      <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-t-2xl bg-white sm:rounded-2xl" onClick={(e) => e.stopPropagation()}>
+        <div className="sticky top-0 z-10 bg-brand-600 px-5 py-4 text-white">
           <p className="text-sm text-white/85">{new Date().toLocaleDateString("pt-BR", { weekday: "long", day: "numeric", month: "long" })}</p>
           <p className="text-xl font-bold">Fechar o dia</p>
         </div>
@@ -475,22 +669,55 @@ function FecharDia({ oss, naOS, faltas, ocupado, onFechar, onConfirmar }: {
             <div className="rounded-xl bg-gray-50 p-3"><b className={`block text-2xl ${faltas.length ? "text-red-600" : "text-gray-900"}`}>{faltas.length}</b>faltas / atestados</div>
             <div className="rounded-xl bg-gray-50 p-3"><b className="block text-2xl text-gray-900">{com.length}</b>OS com equipe</div>
           </div>
-          <div>
-            <p className="mb-2 text-sm font-semibold text-gray-700">Horas sugeridas (8h por pessoa)</p>
-            <div className="space-y-1.5 text-sm">
+
+          <label className="flex items-center gap-2 text-sm font-medium text-gray-700">
+            <input type="checkbox" className="h-5 w-5" checked={lancar} onChange={(e) => setLancar(e.target.checked)} />
+            Lançar as horas do dia agora
+          </label>
+
+          {lancar && (
+            <div className="space-y-3">
               {com.map((o) => (
-                <div key={o.id} className="flex justify-between gap-3">
-                  <span className="min-w-0 truncate">{o.numero ?? "OS"} · {naOS(o.id).map((l) => primeiro(l.nome)).join(", ")}</span>
-                  <b>{naOS(o.id).length * 8}h</b>
+                <div key={o.id} className="rounded-xl border border-gray-200 p-3">
+                  <p className="mb-2 flex justify-between gap-2 text-sm font-semibold text-gray-800">
+                    <span className="min-w-0 truncate">{o.numero ?? "OS"} · {o.titulo}</span>
+                    <span>{naOS(o.id).reduce((s, l) => s + (horas[`${o.id}|${l.colaborador_id}`] ?? 0), 0).toLocaleString("pt-BR")}h</span>
+                  </p>
+                  <div className="space-y-1.5">
+                    {naOS(o.id).map((l) => {
+                      const k = `${o.id}|${l.colaborador_id}`; const h = horas[k] ?? 0;
+                      return (
+                        <div key={k} className="flex items-center gap-1.5">
+                          <span className="min-w-0 flex-1 leading-tight">
+                            <span className="block truncate text-sm text-gray-800">{l.nome}</span>
+                            {jaApontado[k] ? <span className="block text-xs text-amber-700">já tem {jaApontado[k].toLocaleString("pt-BR")}h hoje</span> : null}
+                          </span>
+                          {[4, 8].map((v) => (
+                            <button key={v} type="button" onClick={() => por(k, v)}
+                              className={`h-9 w-10 rounded-lg text-xs font-semibold ${h === v ? "bg-brand-600 text-white" : "bg-gray-100 text-gray-600"}`}>{v}h</button>
+                          ))}
+                          <button type="button" aria-label={`Menos meia hora para ${l.nome}`} className="h-9 w-8 rounded-lg bg-gray-100 text-lg text-gray-600" onClick={() => por(k, h - 0.5)}>−</button>
+                          <input aria-label={`Horas de ${l.nome}`} inputMode="decimal" className="h-9 w-12 rounded-lg border border-gray-200 text-center text-sm"
+                            value={String(h).replace(".", ",")} onChange={(e) => { const v = Number(e.target.value.replace(",", ".") || 0); if (!Number.isNaN(v)) por(k, v); }} />
+                          <button type="button" aria-label={`Mais meia hora para ${l.nome}`} className="h-9 w-8 rounded-lg bg-gray-100 text-lg text-gray-600" onClick={() => por(k, h + 0.5)}>+</button>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               ))}
+              {!com.length && <p className="text-sm text-gray-500">Ninguém em OS hoje: não há horas para lançar.</p>}
+              <p className="text-xs text-gray-500">Entra em Apontar horas como hora normal, já com o custo de cada pessoa. Zero não lança. Hora extra continua em Apontar horas.</p>
             </div>
-            <p className="mt-2 text-xs text-gray-500">São só sugestão: o lançamento continua em Apontar horas, onde o encarregado ajusta.</p>
-          </div>
+          )}
+
           {faltas.length > 0 && <p className="text-sm"><b>Faltas:</b> {faltas.map((l) => `${l.nome}${l.presenca === "atestado" ? " (atestado)" : ""}`).join(", ")}</p>}
+          {erro && <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{erro}</p>}
           <div className="flex justify-end gap-2">
             <button className="btn-ghost" onClick={onFechar}>Voltar</button>
-            <button className="btn-primary" disabled={ocupado} onClick={onConfirmar}>Fechar o dia</button>
+            <button className="btn-primary" disabled={ocupado} onClick={() => onConfirmar(lancar ? itens : [])}>
+              {lancar && total ? `Fechar e lançar ${total.toLocaleString("pt-BR")}h` : "Fechar o dia"}
+            </button>
           </div>
         </div>
       </div>
