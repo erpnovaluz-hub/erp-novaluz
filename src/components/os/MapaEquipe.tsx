@@ -5,6 +5,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { createClient } from "@/lib/supabase/client";
 import { osAtrasada, statusOSLabel } from "@/lib/os";
 import FichaCampo from "@/components/os/FichaCampo";
+import RelatoriosEquipe from "@/components/os/RelatoriosEquipe";
 import { AUSENCIA, MARCOS_SEQUENCIA, diaNaOS, hojeBR, pendenteChamada, type LinhaMapa, type Presenca, type TipoAusencia } from "@/lib/equipe";
 
 // =============================================================================
@@ -51,6 +52,7 @@ export default function MapaEquipe() {
   const [aviso, setAviso] = useState<string | null>(null);
   const [verAFazer, setVerAFazer] = useState(false);
   const [ficha, setFicha] = useState<string | null>(null);
+  const [aba, setAba] = useState<"hoje" | "relatorios">("hoje");
   const avisoT = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   const avisar = useCallback((t: string) => {
@@ -413,12 +415,13 @@ export default function MapaEquipe() {
             <h1 className="text-3xl font-bold leading-none">Mapa da equipe</h1>
             <p className="mt-1.5 text-sm text-white/85">{new Date().toLocaleDateString("pt-BR", { weekday: "long", day: "numeric", month: "long" })} · só gerência</p>
           </div>
-          <div className="flex flex-wrap gap-2">
+          {aba === "hoje" && <div className="flex flex-wrap gap-2">
             <button className="min-h-[44px] rounded-lg border border-white/35 bg-white/15 px-3.5 text-sm disabled:opacity-40" disabled={!pilha.length || ocupado} onClick={(e) => { e.stopPropagation(); desfazer(); }}>Desfazer</button>
             <button className="min-h-[44px] rounded-lg border border-white/35 bg-white/15 px-3.5 text-sm" onClick={(e) => { e.stopPropagation(); setModal("ausencia"); }}>Lançar ausência</button>
             {fase === "dia" && <button className="min-h-[44px] rounded-lg bg-white px-4 text-sm font-semibold text-brand-700" onClick={(e) => { e.stopPropagation(); abrirFechar(); }}>Fechar o dia</button>}
-          </div>
+          </div>}
         </div>
+        {aba === "hoje" && <>
         <div className="mt-4 flex flex-wrap gap-1.5 text-xs">
           {["Chamada", "Em campo", "Dia fechado"].map((s, i) => {
             const at = ["chamada", "dia", "fechado"].indexOf(fase);
@@ -432,8 +435,17 @@ export default function MapaEquipe() {
             <div key={l} className="py-3 pr-2"><b className={`block text-3xl leading-none ${al ? "text-amber-200" : ""}`}>{v}</b><span className="text-xs text-white/85">{l}</span></div>
           ))}
         </div>
+        </>}
+        <div className="mt-4 flex gap-1 border-t border-white/20 pt-2" role="tablist">
+          {([["hoje", "Hoje"], ["relatorios", "Relatórios"]] as const).map(([v, l]) => (
+            <button key={v} role="tab" aria-selected={aba === v} onClick={(e) => { e.stopPropagation(); setAba(v); setSel([]); }}
+              className={`min-h-[40px] rounded-t-lg px-4 text-sm font-semibold ${aba === v ? "bg-white text-brand-700" : "text-white/85 hover:bg-white/10"}`}>{l}</button>
+          ))}
+        </div>
       </section>
 
+      {aba === "relatorios" && <RelatoriosEquipe />}
+      {aba === "hoje" && <>
       {erro && <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{erro}</p>}
 
       {/* chamada / estado do dia */}
@@ -548,6 +560,7 @@ export default function MapaEquipe() {
           )}
         </section>
       </div>
+      </>}
 
       {modal === "fechar" && (
         <FecharDia oss={emCampo} naOS={naOS} faltas={faltas} jaApontado={jaApontado} ocupado={ocupado} erro={erro}
